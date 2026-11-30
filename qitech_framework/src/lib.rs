@@ -66,17 +66,32 @@ pub async fn run_with_hub(
 ) -> anyhow::Result<()> {
     let (provider_runtime, provider_controller) = session::mpsc(64);
 
+    // Signals the hub side once the runtime thread is done. If the thread
+    // panics, the sender is dropped, which also wakes the receiver.
+    let (runtime_done_tx, runtime_done_rx) = tokio::sync::oneshot::channel();
+
     let runtime_thread = thread::spawn(move || {
-        let runtime = Runtime::init(config_runtime, provider_runtime).unwrap();
-        runtime.run().unwrap();
+        let result = (|| -> anyhow::Result<()> {
+            let runtime = Runtime::init(config_runtime, provider_runtime)?;
+            runtime.run()?;
+            Ok(())
+        })();
+        _ = runtime_done_tx.send(());
+        result
     });
 
-    _ = runtime_thread;
-
-    qitech_framework_hub::run(config_hub, provider_controller)
-        .await
-        .unwrap();
-    Ok(())
+    tokio::select! {
+        hub_result = qitech_framework_hub::run(config_hub, provider_controller) => {
+            hub_result.map_err(|code| anyhow::anyhow!("hub exited with error code {code}"))?;
+            Ok(())
+        }
+        _ = runtime_done_rx => {
+            match runtime_thread.join() {
+                Ok(result) => result,
+                Err(_) => Err(anyhow::anyhow!("runtime thread panicked")),
+            }
+        }
+    }
 }
 
 pub async fn run_with_tui(
