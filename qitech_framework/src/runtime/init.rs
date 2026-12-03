@@ -203,7 +203,7 @@ impl<T: RuntimeTransport> Runtime<T> {
 
             if !cfg.stay_preop {
                 session.send_event(RuntimeInitEvent::EtherCATFinalizing)?;
-                ethercat::finalize(controller, &mut sub_devices)?;
+                ethercat::finalize(controller, &cfg.master_config, &mut sub_devices)?;
 
                 let state = match controller.get_state() {
                     ethercat_hal::EtherCATState::NoInterface => EtherCATStatus::NoInterface,

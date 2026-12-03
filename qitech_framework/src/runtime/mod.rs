@@ -84,11 +84,7 @@ pub struct Runtime<T: RuntimeTransport> {
     config_mode: bool,
 }
 
-/// Decides whether an EtherCAT OP cycle failure should emit a tracing log and `LogRecord`.
-///
-/// Every failure still increments the runtime frame-loss counters, while log output is throttled
-/// to streak milestones (first failure, 10th failure, every 500 ms wall-clock bucket, and fatal
-/// termination) so a multi-second cable wiggle never triggers `journald` rate-limiting.
+/// Throttles OP cycle error logging to streak milestones (first, 10th, every 500 ms, and fatal).
 fn should_emit_ecat_cycle_error_log(
     consecutive_failures: u32,
     failure_duration: Duration,
@@ -99,10 +95,11 @@ fn should_emit_ecat_cycle_error_log(
         *last_milestone_bucket = 0;
         return true;
     }
+    let bucket = (failure_duration.as_millis() as u64) / 500;
     if fatal || consecutive_failures == 10 {
+        *last_milestone_bucket = (*last_milestone_bucket).max(bucket);
         return true;
     }
-    let bucket = (failure_duration.as_millis() as u64) / 500;
     if bucket > *last_milestone_bucket {
         *last_milestone_bucket = bucket;
         return true;
@@ -398,8 +395,6 @@ impl<T: RuntimeTransport> Runtime<T> {
 
     // --- ethercat managment ---
 
-    /// Counts every failed OP cycle and logs milestone events (first failure, 10th, every 500 ms,
-    /// and fatal stop) to keep `journald` output bounded during multi-second cable glitches.
     fn drain_ecat_cycle_errors(&mut self) {
         let Some(controller) = &self.ecat_controller else {
             return;
@@ -427,7 +422,7 @@ impl<T: RuntimeTransport> Runtime<T> {
                 }
             };
 
-            let level = if err.fatal {
+            if err.fatal {
                 tracing::error!(
                     cycle = err.cycle,
                     consecutive_failures = err.consecutive_failures,
@@ -435,21 +430,20 @@ impl<T: RuntimeTransport> Runtime<T> {
                     failure,
                     "ethercat cycle failed, controller stopped"
                 );
-                LogLevel::Error
-            } else {
-                tracing::warn!(
-                    cycle = err.cycle,
-                    consecutive_failures = err.consecutive_failures,
-                    failure_duration_ms,
-                    failure,
-                    "ethercat cycle failed, frame lost"
-                );
-                LogLevel::Warn
-            };
+                continue;
+            }
+
+            tracing::warn!(
+                cycle = err.cycle,
+                consecutive_failures = err.consecutive_failures,
+                failure_duration_ms,
+                failure,
+                "ethercat cycle failed, frame lost"
+            );
 
             self.report.logs.push(LogRecord {
                 timestamp: Utc::now(),
-                level,
+                level: LogLevel::Warn,
                 source: LogSource::Runtime,
                 message: format!("ethercat cycle {} failed: {failure}", err.cycle),
                 attributes: HashMap::from([
@@ -462,7 +456,6 @@ impl<T: RuntimeTransport> Runtime<T> {
                         "failure_duration_ms".to_string(),
                         failure_duration_ms.to_string(),
                     ),
-                    ("fatal".to_string(), err.fatal.to_string()),
                 ]),
             });
         }
@@ -473,7 +466,6 @@ impl<T: RuntimeTransport> Runtime<T> {
             return;
         };
 
-        // Snapshot before borrowing `inputs` mutably from `controller`.
         let op_mask = controller.subdevice_op_mask();
         let inputs = controller
             .get_inputs()
@@ -591,5 +583,47 @@ mod tests {
             &mut bucket
         ));
         assert_eq!(bucket, 0);
+    }
+
+    #[test]
+    fn tenth_failure_at_500ms_advances_bucket_to_avoid_double_log_on_eleventh() {
+        let mut bucket = 0u64;
+
+        assert!(should_emit_ecat_cycle_error_log(
+            1,
+            Duration::from_millis(50),
+            false,
+            &mut bucket
+        ));
+        for n in 2..=9 {
+            assert!(!should_emit_ecat_cycle_error_log(
+                n,
+                Duration::from_millis(u64::from(n) * 50),
+                false,
+                &mut bucket
+            ));
+        }
+
+        assert!(should_emit_ecat_cycle_error_log(
+            10,
+            Duration::from_millis(500),
+            false,
+            &mut bucket
+        ));
+        assert_eq!(bucket, 1);
+
+        assert!(!should_emit_ecat_cycle_error_log(
+            11,
+            Duration::from_millis(550),
+            false,
+            &mut bucket
+        ));
+        assert!(should_emit_ecat_cycle_error_log(
+            20,
+            Duration::from_millis(1000),
+            false,
+            &mut bucket
+        ));
+        assert_eq!(bucket, 2);
     }
 }

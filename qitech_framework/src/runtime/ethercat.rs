@@ -18,6 +18,7 @@ use qitech_framework_core::session::runtime::SessionInitializing;
 use qitech_lib::ethercat_hal;
 use qitech_lib::ethercat_hal::BECKHOFF_VENDOR_ID;
 use qitech_lib::ethercat_hal::ChannelError;
+use qitech_lib::ethercat_hal::MasterConfiguration;
 use qitech_lib::ethercat_hal::MetaSubdevice;
 use qitech_lib::ethercat_hal::convert_module_to_meta_ethercat_device;
 use qitech_lib::ethercat_hal::interface_discovery::LinkType;
@@ -234,50 +235,42 @@ pub fn setup(controller: &EtherCATController) -> RuntimeInitializeResult<Vec<Eth
 
     let mut reached_preop = false;
     for attempt in 1..=MAX_PREOP_ATTEMPTS {
-        // switch into pre op mode
-        controller
-            .request_state_change(ethercat_hal::EtherCATState::PreOp)
-            .map_err(|arg0: ChannelError| {
-                EtherCATInitializeError::FailedToRequestStateChange(arg0.into())
-            })?;
-
-        // Require 2 consecutive stable polls (~100 ms) in PreOp before proceeding.
-        // One poll is not enough: the state machine may still be mid-iteration on first observation,
-        // causing EEPROM reads to contend with its ongoing preop_group tick.
-        let deadline = Instant::now() + PREOP_ATTEMPT_TIMEOUT;
-
-        let mut stable_ticks: u32 = 0;
-        while stable_ticks < 2 {
-            if is_controller_finished(controller) {
-                return Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout.into());
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-
-            thread::sleep(Duration::from_millis(50));
-
-            let preop_ready = controller.get_state() == ethercat_hal::EtherCATState::PreOp
-                && controller.get_subdevice_count() > 0;
-
-            if preop_ready {
-                stable_ticks += 1
-            } else {
-                stable_ticks = 0
-            }
+        if is_controller_finished(controller) {
+            return Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout.into());
         }
 
-        if stable_ticks >= 2 {
-            reached_preop = true;
-            break;
+        match controller.change_state(ethercat_hal::EtherCATState::PreOp, PREOP_ATTEMPT_TIMEOUT) {
+            Ok(()) => {
+                if controller.get_state() == ethercat_hal::EtherCATState::PreOp
+                    && controller.get_subdevice_count() > 0
+                {
+                    reached_preop = true;
+                    break;
+                }
+                tracing::warn!(
+                    attempt,
+                    max_attempts = MAX_PREOP_ATTEMPTS,
+                    state = ?controller.get_state(),
+                    subdevice_count = controller.get_subdevice_count(),
+                    "Init -> PreOp completed without subdevices"
+                );
+            }
+            Err(err) => {
+                let last_failure = controller.get_last_transition_failure();
+                tracing::warn!(
+                    attempt,
+                    max_attempts = MAX_PREOP_ATTEMPTS,
+                    %err,
+                    ?last_failure,
+                    "Init -> PreOp transition failed"
+                );
+                if is_controller_finished(controller) {
+                    return Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout.into());
+                }
+            }
         }
 
         if attempt < MAX_PREOP_ATTEMPTS {
-            tracing::warn!(
-                attempt,
-                max_attempts = MAX_PREOP_ATTEMPTS,
-                "Init -> PreOp attempt timed out; retrying"
-            );
             thread::sleep(PREOP_RETRY_BACKOFF);
         }
     }
@@ -369,6 +362,7 @@ pub fn setup(controller: &EtherCATController) -> RuntimeInitializeResult<Vec<Eth
 #[tracing::instrument(skip_all)]
 pub fn finalize(
     controller: &EtherCATController,
+    master_config: &MasterConfiguration,
     sub_devices: &mut Vec<EtherCATSubDevice>,
 ) -> RuntimeInitializeResult<()> {
     controller
@@ -377,7 +371,7 @@ pub fn finalize(
             EtherCATInitializeError::FailedToRequestStateChange(arg0.into())
         })?;
 
-    wait_for_op_state(controller)?;
+    wait_for_op_state(controller, op_state_wait_timeout(master_config))?;
 
     // update offsets in sub devices
     let op_subdevices = controller
@@ -423,14 +417,40 @@ pub fn is_controller_finished(controller: &EtherCATController) -> bool {
     }
 }
 
-fn wait_for_op_state(controller: &EtherCATController) -> EtherCATInitializeResult<()> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+const OP_STATE_WAIT_MARGIN: Duration = Duration::from_secs(10);
+
+fn op_state_wait_timeout(master_config: &MasterConfiguration) -> Duration {
+    let ramp_us = u64::from(master_config.op_ramp_grace_cycles)
+        .saturating_mul(master_config.target_cycle_time_us as u64);
+    Duration::from_micros(ramp_us).saturating_add(OP_STATE_WAIT_MARGIN)
+}
+
+fn wait_for_op_state(
+    controller: &EtherCATController,
+    timeout: Duration,
+) -> EtherCATInitializeResult<()> {
+    let deadline = Instant::now() + timeout;
     while !controller.check_all_op() {
         if is_controller_finished(controller) {
+            let last_failure = controller.get_last_transition_failure();
+            tracing::error!(
+                state = ?controller.get_state(),
+                op_mask = format_args!("{:#010x}", controller.subdevice_op_mask()),
+                ?last_failure,
+                "EtherCAT controller exited while waiting to reach OP"
+            );
             return Err(EtherCATInitializeError::FailedToReachOpState);
         }
         if Instant::now() >= deadline {
-            tracing::error!("timed out waiting for EtherCAT controller to reach OP");
+            let last_failure = controller.get_last_transition_failure();
+            tracing::error!(
+                ?timeout,
+                state = ?controller.get_state(),
+                subdevice_count = controller.get_subdevice_count(),
+                op_mask = format_args!("{:#010x}", controller.subdevice_op_mask()),
+                ?last_failure,
+                "timed out waiting for EtherCAT controller to reach OP"
+            );
             return Err(EtherCATInitializeError::FailedToReachOpState);
         }
         thread::sleep(Duration::from_millis(50));
@@ -530,4 +550,53 @@ fn append_ethercat(
     }
 
     infos
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use qitech_lib::ethercat_hal::MasterConfiguration;
+
+    use super::OP_STATE_WAIT_MARGIN;
+    use super::op_state_wait_timeout;
+
+    #[test]
+    fn op_state_wait_timeout_tracks_master_config_ramp_grace() {
+        let default_cfg = MasterConfiguration::default();
+        assert_eq!(
+            op_state_wait_timeout(&default_cfg),
+            Duration::from_secs(10) + OP_STATE_WAIT_MARGIN
+        );
+
+        let long_ramp_cfg = MasterConfiguration {
+            op_ramp_grace_cycles: 30_000,
+            target_cycle_time_us: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            op_state_wait_timeout(&long_ramp_cfg),
+            Duration::from_secs(30) + OP_STATE_WAIT_MARGIN
+        );
+
+        let zero_ramp_cfg = MasterConfiguration {
+            op_ramp_grace_cycles: 0,
+            target_cycle_time_us: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(op_state_wait_timeout(&zero_ramp_cfg), OP_STATE_WAIT_MARGIN);
+    }
+
+    #[test]
+    fn op_state_wait_timeout_saturates_without_overflow() {
+        let extreme_cfg = MasterConfiguration {
+            op_ramp_grace_cycles: u32::MAX,
+            target_cycle_time_us: usize::MAX,
+            ..Default::default()
+        };
+        assert_eq!(
+            op_state_wait_timeout(&extreme_cfg),
+            Duration::from_micros(u64::MAX).saturating_add(OP_STATE_WAIT_MARGIN)
+        );
+    }
 }

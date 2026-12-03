@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use qitech_framework_core::request::RuntimeRequest;
+use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 
 use crate::RuntimeReportReceiver;
@@ -22,7 +23,9 @@ pub async fn run(
             biased;
 
             sender = request_dispatcher_rx.recv() => {
-                let sender = sender.expect("");
+                let Some(sender) = sender else {
+                    return;
+                };
                 request_tx = Some(sender);
             }
 
@@ -54,7 +57,14 @@ pub async fn run(
             }
 
             report = report_rx.recv() => {
-                let report = report.expect("dropped report_tx");
+                let report = match report {
+                    Ok(report) => report,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "transaction manager lagged on reports");
+                        continue;
+                    }
+                };
 
                 for response in &report.responses {
                     let Some(tx) = pending.remove(&response.request_id) else {
@@ -65,5 +75,29 @@ pub async fn run(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::broadcast;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn exits_cleanly_when_request_dispatcher_channel_closes() {
+        let (_report_tx, report_rx) = broadcast::channel(8);
+        let (_request_tx, request_rx) = mpsc::channel(8);
+        let (dispatcher_tx, dispatcher_rx) = mpsc::channel(8);
+
+        drop(dispatcher_tx);
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            super::run(report_rx, request_rx, dispatcher_rx),
+        )
+        .await
+        .expect("transaction_manager did not exit when dispatcher channel closed");
     }
 }

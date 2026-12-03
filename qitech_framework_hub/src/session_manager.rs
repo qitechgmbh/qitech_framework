@@ -20,17 +20,24 @@ pub async fn run<T: ControllerTransport>(
     request_dispatcher_tx: mpsc::Sender<mpsc::Sender<RuntimeRequest>>,
     mut listeners: Vec<Box<dyn Listener>>,
 ) {
+    let mut notified_disconnect = false;
+
     loop {
         tracing::info!("connecting to runtime");
 
         let session = match provider.provide().await {
             Ok(connection) => {
+                notified_disconnect = false;
                 tracing::info!("runtime connection established");
                 connection
             }
 
             Err(TransportError::Disconnected) => {
-                // provider permantenly lost connection (e.g. mpsc channel dropped)
+                if !notified_disconnect {
+                    for listener in &mut listeners {
+                        listener.on_runtime_disconnected();
+                    }
+                }
                 tracing::info!("provider lost connection, stopping SessionManager");
                 return;
             }
@@ -102,9 +109,6 @@ pub async fn run<T: ControllerTransport>(
         {
             Ok(session) => session,
             Err(err) => {
-                for listener in &mut listeners {
-                    listener.on_runtime_disconnected();
-                }
                 tracing::warn!(%err, "runtime initialization failed");
                 continue;
             }
@@ -129,6 +133,7 @@ pub async fn run<T: ControllerTransport>(
                             for listener in &mut listeners {
                                 listener.on_runtime_disconnected();
                             }
+                            notified_disconnect = true;
                             tracing::warn!(%err, "runtime connection lost while receiving report");
                             break;
                         }

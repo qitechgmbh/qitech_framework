@@ -54,14 +54,90 @@ pub async fn run<T: ControllerTransport + 'static>(
     while let Some(result) = tasks.join_next().await {
         match result {
             Ok(()) => {}
+            Err(error) if error.is_panic() => {
+                tracing::error!(%error, "hub task panicked");
+            }
             Err(error) => {
-                tracing::error!(%error, "hub task panicked; aborting remaining tasks");
-                tasks.abort_all();
-                while tasks.join_next().await.is_some() {}
-                return Err(1);
+                tracing::debug!(%error, "hub task cancelled");
             }
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use qitech_framework_core::session;
+    use tokio::sync::watch;
+
+    use crate::Actor;
+    use crate::ActorContext;
+    use crate::HubConfiguration;
+    use crate::Listener;
+
+    struct DisconnectListener {
+        calls: Arc<AtomicUsize>,
+        lost_tx: watch::Sender<bool>,
+    }
+
+    impl Listener for DisconnectListener {
+        fn on_runtime_disconnected(&mut self) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            _ = self.lost_tx.send(true);
+        }
+    }
+
+    struct FlushActor {
+        lost_rx: watch::Receiver<bool>,
+        flushed: Arc<AtomicUsize>,
+    }
+
+    impl Actor for FlushActor {
+        async fn run(mut self, _ctx: ActorContext) {
+            while !*self.lost_rx.borrow_and_update() {
+                if self.lost_rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.flushed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn hub_notifies_disconnect_and_exits_cleanly_when_runtime_provider_drops() {
+        let (provider_runtime, provider_controller) = session::mpsc(8);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let flushed = Arc::new(AtomicUsize::new(0));
+        let (lost_tx, lost_rx) = watch::channel(false);
+
+        let config = HubConfiguration::new()
+            .listener(DisconnectListener {
+                calls: calls.clone(),
+                lost_tx,
+            })
+            .actor(FlushActor {
+                lost_rx,
+                flushed: flushed.clone(),
+            });
+
+        drop(provider_runtime);
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            crate::run(config, provider_controller),
+        )
+        .await
+        .expect("hub did not exit after runtime disconnect");
+
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(flushed.load(Ordering::SeqCst), 1);
+    }
 }

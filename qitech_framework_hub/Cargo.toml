@@ -19,8 +19,5 @@ tracing.workspace = true
 # # database
 # clickhouse = { workspace = true, features = ["inserter", "chrono"] }
 
-# [dev-dependencies]
-# qitech_lib.workspace = true
-# qitech_framework.workspace = true
-# testcontainers = { workspace = true, features = ["http_wait_plain"]}
-# tracing.workspace = true
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
