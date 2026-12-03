@@ -242,6 +242,7 @@ impl<T: RuntimeTransport> Runtime<T> {
 
             // set into future so first export always succeeds
             last_export_ts: Instant::now() - Duration::from_secs(420),
+            last_ecat_error_milestone_bucket: 0,
             config_mode,
         };
 
