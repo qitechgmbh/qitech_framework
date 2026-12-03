@@ -18,7 +18,7 @@ use qitech_framework_core::report::RuntimeReport;
 use qitech_framework_core::report::error::ActErrorImpact;
 use qitech_framework_core::session::RuntimeTransport;
 use qitech_framework_core::session::runtime::SessionRunning;
-use qitech_lib::ethercat_hal::OpCycleFailure;
+use qitech_lib::ethercat_hal::{OpCycleFailure, is_subdevice_operational_in_mask};
 use qitech_lib::xtrem::XtremBusHandle;
 use types::Config;
 
@@ -473,6 +473,8 @@ impl<T: RuntimeTransport> Runtime<T> {
             return;
         };
 
+        // Snapshot before borrowing `inputs` mutably from `controller`.
+        let op_mask = controller.subdevice_op_mask();
         let inputs = controller
             .get_inputs()
             .expect("There should always be an input (latest state)");
@@ -480,8 +482,10 @@ impl<T: RuntimeTransport> Runtime<T> {
         for i in 0..self.sub_devices.len() {
             let (meta_dev, dev) = &self.sub_devices[i];
             let input_bits_slice = &inputs.view_bits()[meta_dev.start_tx..meta_dev.end_tx];
+            let operational = is_subdevice_operational_in_mask(op_mask, meta_dev.device_address);
 
             let mut dev = dev.borrow_mut();
+            dev.set_bus_operational(operational);
             _ = dev.input(input_bits_slice);
             _ = dev.input_post_process();
         }

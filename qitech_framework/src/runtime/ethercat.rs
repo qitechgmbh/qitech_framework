@@ -228,34 +228,62 @@ pub fn find_interface(retry_delay: Duration) -> String {
 
 #[tracing::instrument(skip_all)]
 pub fn setup(controller: &EtherCATController) -> RuntimeInitializeResult<Vec<EtherCATSubDevice>> {
-    // switch into pre op mode
-    controller
-        .request_state_change(ethercat_hal::EtherCATState::PreOp)
-        .map_err(|arg0: ChannelError| {
-            EtherCATInitializeError::FailedToRequestStateChange(arg0.into())
-        })?;
+    const MAX_PREOP_ATTEMPTS: u32 = 3;
+    const PREOP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+    const PREOP_RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
-    // Require 2 consecutive stable polls (~100 ms) in PreOp before proceeding.
-    // One poll is not enough: the state machine may still be mid-iteration on first observation,
-    // causing EEPROM reads to contend with its ongoing preop_group tick.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut reached_preop = false;
+    for attempt in 1..=MAX_PREOP_ATTEMPTS {
+        // switch into pre op mode
+        controller
+            .request_state_change(ethercat_hal::EtherCATState::PreOp)
+            .map_err(|arg0: ChannelError| {
+                EtherCATInitializeError::FailedToRequestStateChange(arg0.into())
+            })?;
 
-    let mut stable_ticks: u32 = 0;
-    while stable_ticks < 2 {
-        if is_controller_finished(controller) || Instant::now() >= deadline {
-            return Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout.into());
+        // Require 2 consecutive stable polls (~100 ms) in PreOp before proceeding.
+        // One poll is not enough: the state machine may still be mid-iteration on first observation,
+        // causing EEPROM reads to contend with its ongoing preop_group tick.
+        let deadline = Instant::now() + PREOP_ATTEMPT_TIMEOUT;
+
+        let mut stable_ticks: u32 = 0;
+        while stable_ticks < 2 {
+            if is_controller_finished(controller) {
+                return Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout.into());
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+
+            thread::sleep(Duration::from_millis(50));
+
+            let preop_ready = controller.get_state() == ethercat_hal::EtherCATState::PreOp
+                && controller.get_subdevice_count() > 0;
+
+            if preop_ready {
+                stable_ticks += 1
+            } else {
+                stable_ticks = 0
+            }
         }
 
-        thread::sleep(Duration::from_millis(50));
-
-        let preop_ready = controller.get_state() == ethercat_hal::EtherCATState::PreOp
-            && controller.get_subdevice_count() > 0;
-
-        if preop_ready {
-            stable_ticks += 1
-        } else {
-            stable_ticks = 0
+        if stable_ticks >= 2 {
+            reached_preop = true;
+            break;
         }
+
+        if attempt < MAX_PREOP_ATTEMPTS {
+            tracing::warn!(
+                attempt,
+                max_attempts = MAX_PREOP_ATTEMPTS,
+                "Init -> PreOp attempt timed out; retrying"
+            );
+            thread::sleep(PREOP_RETRY_BACKOFF);
+        }
+    }
+
+    if !reached_preop {
+        return Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout.into());
     }
 
     tracing::info!(
@@ -396,8 +424,13 @@ pub fn is_controller_finished(controller: &EtherCATController) -> bool {
 }
 
 fn wait_for_op_state(controller: &EtherCATController) -> EtherCATInitializeResult<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !controller.check_all_op() {
         if is_controller_finished(controller) {
+            return Err(EtherCATInitializeError::FailedToReachOpState);
+        }
+        if Instant::now() >= deadline {
+            tracing::error!("timed out waiting for EtherCAT controller to reach OP");
             return Err(EtherCATInitializeError::FailedToReachOpState);
         }
         thread::sleep(Duration::from_millis(50));

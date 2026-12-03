@@ -55,8 +55,10 @@ pub async fn run<T: ControllerTransport + 'static>(
         match result {
             Ok(()) => {}
             Err(error) => {
-                // Task panicked or was cancelled.
-                eprintln!("task failed: {error}");
+                tracing::error!(%error, "hub task panicked; aborting remaining tasks");
+                tasks.abort_all();
+                while tasks.join_next().await.is_some() {}
+                return Err(1);
             }
         }
     }

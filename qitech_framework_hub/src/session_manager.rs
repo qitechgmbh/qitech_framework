@@ -102,6 +102,9 @@ pub async fn run<T: ControllerTransport>(
         {
             Ok(session) => session,
             Err(err) => {
+                for listener in &mut listeners {
+                    listener.on_runtime_disconnected();
+                }
                 tracing::warn!(%err, "runtime initialization failed");
                 continue;
             }
