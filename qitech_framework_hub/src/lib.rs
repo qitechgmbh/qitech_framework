@@ -140,4 +140,35 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(flushed.load(Ordering::SeqCst), 1);
     }
+
+    #[tokio::test]
+    async fn actor_send_request_returns_recv_error_when_transaction_manager_dropped() {
+        let (request_tx, request_rx) = tokio::sync::mpsc::channel(1);
+        drop(request_rx);
+        let ctx = ActorContext {
+            schemas: Arc::new(arc_swap::ArcSwap::from_pointee(
+                crate::SchemaRegistry::default(),
+            )),
+            machines: Arc::new(arc_swap::ArcSwap::from_pointee(
+                crate::MachineRegistry::default(),
+            )),
+            request_tx,
+        };
+        let target = qitech_framework_core::ident::MachineInstanceIdentification {
+            machine: qitech_framework_core::ident::MachineIdentification {
+                vendor_id: 1,
+                machine_id: 2,
+            },
+            serial: 3,
+        };
+        let res = ctx
+            .send_request(
+                qitech_framework_core::request::RuntimeRequestKind::ExecuteCommand {
+                    target,
+                    path: "mode.standby".to_string(),
+                },
+            )
+            .await;
+        assert!(res.is_err());
+    }
 }

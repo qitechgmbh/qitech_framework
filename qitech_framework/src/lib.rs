@@ -66,7 +66,7 @@ const HUB_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(500);
 
 async fn drive_hub_until_runtime_done<F>(
     hub_fut: F,
-    runtime_done_rx: tokio::sync::oneshot::Receiver<()>,
+    mut runtime_done_rx: tokio::sync::oneshot::Receiver<()>,
     grace_period: Duration,
     join_runtime: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<()>
@@ -78,9 +78,12 @@ where
     tokio::select! {
         hub_result = &mut hub_fut => {
             hub_result.map_err(|code| anyhow::anyhow!("hub exited with error code {code}"))?;
+            if tokio::time::timeout(grace_period, &mut runtime_done_rx).await.is_ok() {
+                return join_runtime();
+            }
             Ok(())
         }
-        _ = runtime_done_rx => {
+        _ = &mut runtime_done_rx => {
             // Allow the hub a brief window to deliver on_runtime_disconnected()
             // and let actors flush (e.g. Socket.IO) before dropping the hub future.
             _ = tokio::time::timeout(grace_period, &mut hub_fut).await;
@@ -208,5 +211,23 @@ mod tests {
             .unwrap_err();
 
         assert!(err.to_string().contains("42"));
+    }
+
+    #[tokio::test]
+    async fn hub_clean_exit_before_runtime_signal_still_propagates_runtime_error() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            _ = tx.send(());
+        });
+
+        let err =
+            drive_hub_until_runtime_done(async { Ok(()) }, rx, Duration::from_millis(100), || {
+                Err(anyhow::anyhow!("runtime crashed before hub exit"))
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.to_string().contains("runtime crashed before hub exit"));
     }
 }
