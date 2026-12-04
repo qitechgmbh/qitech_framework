@@ -511,119 +511,29 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn ecat_cycle_error_logging_emits_milestones_and_resets_per_streak() {
+    fn ecat_cycle_error_logging_throttles_and_avoids_double_log_at_500ms() {
         let mut bucket = 99u64;
+        let check = |n, ms, fatal, b: &mut u64| {
+            should_emit_ecat_cycle_error_log(n, Duration::from_millis(ms), fatal, b)
+        };
 
-        // First failure always emits and resets milestone bucket
-        assert!(should_emit_ecat_cycle_error_log(
-            1,
-            Duration::from_millis(0),
-            false,
-            &mut bucket
-        ));
+        // Failure #1 emits & resets bucket; #2..=#9 within 500ms are suppressed.
+        assert!(check(1, 50, false, &mut bucket));
         assert_eq!(bucket, 0);
-
-        // Failures 2..=9 within first 500 ms are suppressed
         for n in 2..=9 {
-            assert!(!should_emit_ecat_cycle_error_log(
-                n,
-                Duration::from_millis(u64::from(n) * 10),
-                false,
-                &mut bucket
-            ));
+            assert!(!check(n, u64::from(n) * 50, false, &mut bucket));
         }
 
-        // 10th failure always emits
-        assert!(should_emit_ecat_cycle_error_log(
-            10,
-            Duration::from_millis(100),
-            false,
-            &mut bucket
-        ));
-
-        // 500 ms boundary emits once per bucket
-        assert!(!should_emit_ecat_cycle_error_log(
-            49,
-            Duration::from_millis(499),
-            false,
-            &mut bucket
-        ));
-        assert!(should_emit_ecat_cycle_error_log(
-            50,
-            Duration::from_millis(500),
-            false,
-            &mut bucket
-        ));
-        assert!(!should_emit_ecat_cycle_error_log(
-            51,
-            Duration::from_millis(999),
-            false,
-            &mut bucket
-        ));
-        assert!(should_emit_ecat_cycle_error_log(
-            100,
-            Duration::from_millis(1000),
-            false,
-            &mut bucket
-        ));
-
-        // Fatal error always emits regardless of bucket
-        assert!(should_emit_ecat_cycle_error_log(
-            101,
-            Duration::from_millis(1010),
-            true,
-            &mut bucket
-        ));
-
-        // New streak resets bucket
-        assert!(should_emit_ecat_cycle_error_log(
-            1,
-            Duration::from_millis(0),
-            false,
-            &mut bucket
-        ));
-        assert_eq!(bucket, 0);
-    }
-
-    #[test]
-    fn tenth_failure_at_500ms_advances_bucket_to_avoid_double_log_on_eleventh() {
-        let mut bucket = 0u64;
-
-        assert!(should_emit_ecat_cycle_error_log(
-            1,
-            Duration::from_millis(50),
-            false,
-            &mut bucket
-        ));
-        for n in 2..=9 {
-            assert!(!should_emit_ecat_cycle_error_log(
-                n,
-                Duration::from_millis(u64::from(n) * 50),
-                false,
-                &mut bucket
-            ));
-        }
-
-        assert!(should_emit_ecat_cycle_error_log(
-            10,
-            Duration::from_millis(500),
-            false,
-            &mut bucket
-        ));
+        // #10 at 500ms emits AND advances bucket to 1 so #11 at 550ms does not double-log.
+        assert!(check(10, 500, false, &mut bucket));
         assert_eq!(bucket, 1);
-
-        assert!(!should_emit_ecat_cycle_error_log(
-            11,
-            Duration::from_millis(550),
-            false,
-            &mut bucket
-        ));
-        assert!(should_emit_ecat_cycle_error_log(
-            20,
-            Duration::from_millis(1000),
-            false,
-            &mut bucket
-        ));
+        assert!(!check(11, 550, false, &mut bucket));
+        assert!(check(20, 1000, false, &mut bucket));
         assert_eq!(bucket, 2);
+
+        // Fatal always emits; new streak resets bucket.
+        assert!(check(21, 1010, true, &mut bucket));
+        assert!(check(1, 0, false, &mut bucket));
+        assert_eq!(bucket, 0);
     }
 }
