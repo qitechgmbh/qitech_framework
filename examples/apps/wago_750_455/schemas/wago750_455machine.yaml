@@ -1,0 +1,13 @@
+qms_version: 1.0
+revision: 1
+
+identification:
+  name: wago_750_455
+  vendor_id: 0
+  machine_id: 0
+
+measurements:
+  current1: !?milliampere
+  current2: !?milliampere
+  current3: !?milliampere
+  current4: !?milliampere
