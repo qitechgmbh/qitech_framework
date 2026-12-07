@@ -16,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 yaml_serde.workspace = true
 
-tokio = { workspace = true, features = ["sync", "time", "rt"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
 anyhow.workspace = true
 chrono.workspace = true
 qitech_lib.workspace = true
