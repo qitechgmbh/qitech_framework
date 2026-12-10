@@ -227,12 +227,20 @@ pub fn find_interface(retry_delay: Duration) -> String {
     }
 }
 
+const MAX_PREOP_ATTEMPTS: u32 = 5;
+const PREOP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn preop_retry_backoff(attempt: u32) -> Duration {
+    match attempt {
+        1 => Duration::from_secs(1),
+        2 => Duration::from_secs(2),
+        3 => Duration::from_secs(4),
+        _ => Duration::from_secs(8),
+    }
+}
+
 #[tracing::instrument(skip_all)]
 pub fn setup(controller: &EtherCATController) -> RuntimeInitializeResult<Vec<EtherCATSubDevice>> {
-    const MAX_PREOP_ATTEMPTS: u32 = 3;
-    const PREOP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
-    const PREOP_RETRY_BACKOFF: Duration = Duration::from_millis(500);
-
     let mut reached_preop = false;
     for attempt in 1..=MAX_PREOP_ATTEMPTS {
         if is_controller_finished(controller) {
@@ -271,7 +279,13 @@ pub fn setup(controller: &EtherCATController) -> RuntimeInitializeResult<Vec<Eth
         }
 
         if attempt < MAX_PREOP_ATTEMPTS {
-            thread::sleep(PREOP_RETRY_BACKOFF);
+            let backoff = preop_retry_backoff(attempt);
+            tracing::info!(
+                attempt,
+                backoff_secs = backoff.as_secs(),
+                "waiting before retrying Init -> PreOp"
+            );
+            thread::sleep(backoff);
         }
     }
 
@@ -417,7 +431,7 @@ pub fn is_controller_finished(controller: &EtherCATController) -> bool {
     }
 }
 
-const OP_STATE_WAIT_MARGIN: Duration = Duration::from_secs(10);
+const OP_STATE_WAIT_MARGIN: Duration = Duration::from_secs(25);
 
 fn op_state_wait_timeout(master_config: &MasterConfiguration) -> Duration {
     let ramp_us = u64::from(master_config.op_ramp_grace_cycles)
@@ -550,4 +564,30 @@ fn append_ethercat(
     }
 
     infos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OP_STATE_WAIT_MARGIN, op_state_wait_timeout, preop_retry_backoff};
+    use qitech_lib::ethercat_hal::MasterConfiguration;
+    use std::time::Duration;
+
+    #[test]
+    fn op_state_wait_timeout_exceeds_state_transition_timeout() {
+        assert_eq!(OP_STATE_WAIT_MARGIN, Duration::from_secs(25));
+        let cfg = MasterConfiguration {
+            target_cycle_time_us: 1000,
+            op_ramp_grace_cycles: 10_000,
+            ..MasterConfiguration::default()
+        };
+        assert_eq!(op_state_wait_timeout(&cfg), Duration::from_secs(35));
+    }
+
+    #[test]
+    fn preop_retry_backoff_increases_progressively() {
+        assert_eq!(preop_retry_backoff(1), Duration::from_secs(1));
+        assert_eq!(preop_retry_backoff(2), Duration::from_secs(2));
+        assert_eq!(preop_retry_backoff(3), Duration::from_secs(4));
+        assert_eq!(preop_retry_backoff(4), Duration::from_secs(8));
+    }
 }

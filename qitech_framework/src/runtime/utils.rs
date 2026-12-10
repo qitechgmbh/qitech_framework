@@ -75,8 +75,10 @@ pub fn write_machine_device_info(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_machines(
     export_count: Rc<Cell<u64>>,
+    ethercat_all_op: Rc<Cell<bool>>,
     machine_registry: &MachineRegistry,
     hardware_registry: &HardwareRegistry,
     ecat_interface: Option<EtherCATThreadChannel>,
@@ -106,6 +108,7 @@ pub fn build_machines(
             type_id: entry.type_id,
             type_name: entry.type_name,
             ethercat_interface: ecat_interface.clone(),
+            ethercat_all_op: ethercat_all_op.clone(),
             hardware: hardware.clone(),
             journals,
             config: resources.config_properties.register(),

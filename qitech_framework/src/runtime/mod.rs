@@ -79,9 +79,79 @@ pub struct Runtime<T: RuntimeTransport> {
     /// how many reports have we exported
     export_count: Rc<Cell<u64>>,
 
+    /// live snapshot of `controller.check_all_op()` shared with machine instances
+    ethercat_all_op: Rc<Cell<bool>>,
+
     last_ecat_error_milestone_bucket: u64,
+    ecat_health_tracker: EcatHealthTracker,
 
     config_mode: bool,
+}
+
+/// Classifies `OpCycleError` streams into frame losses (including rescued retries while carrier is
+/// up) vs distinct link-drop episodes (including delayed carrier-down transitions mid-outage).
+#[derive(Default)]
+struct EcatHealthTracker {
+    episode_saw_carrier_down: bool,
+    last_error_cycle: Option<u64>,
+}
+
+impl EcatHealthTracker {
+    fn record_event(
+        &mut self,
+        err: &qitech_lib::ethercat_hal::OpCycleError,
+        report: &mut qitech_framework_core::report::EtherCATReport,
+    ) {
+        self.last_error_cycle = Some(err.cycle);
+
+        if err.rescued_retries > 0 {
+            report.rescued_retries_total += u64::from(err.rescued_retries);
+            if err.carrier_down {
+                if !self.episode_saw_carrier_down {
+                    self.episode_saw_carrier_down = true;
+                    report.link_drops_total += 1;
+                }
+                report.carrier_down = true;
+            } else {
+                report.frame_losses_total += u64::from(err.rescued_retries);
+                self.episode_saw_carrier_down = false;
+                report.carrier_down = false;
+            }
+            return;
+        }
+
+        if err.consecutive_failures == 1 {
+            self.episode_saw_carrier_down = false;
+        }
+        report.record_failed_cycle(err.consecutive_failures);
+        if err.carrier_down {
+            if !self.episode_saw_carrier_down {
+                self.episode_saw_carrier_down = true;
+                report.link_drops_total += 1;
+            }
+            report.carrier_down = true;
+        } else {
+            report.frame_losses_total += 1;
+            report.carrier_down = false;
+        }
+    }
+
+    /// Clears an active link-drop episode once the master cycle counter has advanced by at least
+    /// two cycles past the last error with no further errors (proving at least one clean `tx_rx`).
+    fn on_cycle_observed(
+        &mut self,
+        current_cycle: u64,
+        report: &mut qitech_framework_core::report::EtherCATReport,
+    ) {
+        let Some(last_err_cycle) = self.last_error_cycle else {
+            return;
+        };
+        if current_cycle.wrapping_sub(last_err_cycle) >= 2 {
+            self.last_error_cycle = None;
+            self.episode_saw_carrier_down = false;
+            report.carrier_down = false;
+        }
+    }
 }
 
 /// Throttles OP cycle error logging to streak milestones (first, 10th, every 500 ms, and fatal).
@@ -125,6 +195,12 @@ impl<T: RuntimeTransport> Runtime<T> {
 
         if self.controller_finished() {
             return Err(RuntimeError::EtherCATControllerDied);
+        }
+
+        if let Some(controller) = &self.ecat_controller {
+            let all_op = controller.check_all_op();
+            self.ethercat_all_op.set(all_op);
+            self.report.ethercat.all_subdevices_operational = all_op;
         }
 
         if !self.config_mode {
@@ -262,6 +338,7 @@ impl<T: RuntimeTransport> Runtime<T> {
     fn build_machines(&mut self) {
         let results = utils::build_machines(
             self.export_count.clone(),
+            self.ethercat_all_op.clone(),
             &self.machine_registry,
             &self.hardware_registry,
             self.ecat_controller.as_ref().map(|c| c.get_channel()),
@@ -400,10 +477,21 @@ impl<T: RuntimeTransport> Runtime<T> {
             return;
         };
 
+        let mut drained_any = false;
         while let Some(err) = controller.try_recv_op_error() {
-            self.report
-                .ethercat
-                .record_failed_cycle(err.consecutive_failures);
+            drained_any = true;
+            self.ecat_health_tracker
+                .record_event(&err, &mut self.report.ethercat);
+
+            if err.rescued_retries > 0 {
+                tracing::debug!(
+                    cycle = err.cycle,
+                    rescued_retries = err.rescued_retries,
+                    carrier_down = err.carrier_down,
+                    "ethercat cycle succeeded after internal PDU retries"
+                );
+                continue;
+            }
 
             if !should_emit_ecat_cycle_error_log(
                 err.consecutive_failures,
@@ -417,6 +505,7 @@ impl<T: RuntimeTransport> Runtime<T> {
             let failure_duration_ms = err.failure_duration.as_millis() as u64;
             let failure = match &err.failure {
                 OpCycleFailure::TxRx(e) => e.to_string(),
+                OpCycleFailure::RescuedRetry => "rescued retry".to_string(),
                 OpCycleFailure::TxRxThreadExited(reason) => {
                     format!("tx/rx thread exited: {reason}")
                 }
@@ -427,6 +516,7 @@ impl<T: RuntimeTransport> Runtime<T> {
                     cycle = err.cycle,
                     consecutive_failures = err.consecutive_failures,
                     failure_duration_ms,
+                    carrier_down = err.carrier_down,
                     failure,
                     "ethercat cycle failed, controller stopped"
                 );
@@ -437,6 +527,7 @@ impl<T: RuntimeTransport> Runtime<T> {
                 cycle = err.cycle,
                 consecutive_failures = err.consecutive_failures,
                 failure_duration_ms,
+                carrier_down = err.carrier_down,
                 failure,
                 "ethercat cycle failed, frame lost"
             );
@@ -456,8 +547,14 @@ impl<T: RuntimeTransport> Runtime<T> {
                         "failure_duration_ms".to_string(),
                         failure_duration_ms.to_string(),
                     ),
+                    ("carrier_down".to_string(), err.carrier_down.to_string()),
                 ]),
             });
+        }
+
+        if !drained_any {
+            self.ecat_health_tracker
+                .on_cycle_observed(controller.get_current_cycle(), &mut self.report.ethercat);
         }
     }
 
@@ -507,8 +604,34 @@ impl<T: RuntimeTransport> Runtime<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_emit_ecat_cycle_error_log;
+    use super::{EcatHealthTracker, should_emit_ecat_cycle_error_log};
+    use qitech_framework_core::report::EtherCATReport;
+    use qitech_lib::ethercat_hal::{OpCycleError, OpCycleFailure};
     use std::time::Duration;
+
+    fn hard_failure(cycle: u64, consecutive: u32, carrier_down: bool) -> OpCycleError {
+        OpCycleError {
+            cycle,
+            failure: OpCycleFailure::TxRxThreadExited("sim".to_string()),
+            consecutive_failures: consecutive,
+            failure_duration: Duration::from_millis(u64::from(consecutive) * 75),
+            fatal: false,
+            rescued_retries: 0,
+            carrier_down,
+        }
+    }
+
+    fn rescued(cycle: u64, count: u32, carrier_down: bool) -> OpCycleError {
+        OpCycleError {
+            cycle,
+            failure: OpCycleFailure::RescuedRetry,
+            consecutive_failures: 0,
+            failure_duration: Duration::ZERO,
+            fatal: false,
+            rescued_retries: count,
+            carrier_down,
+        }
+    }
 
     #[test]
     fn ecat_cycle_error_logging_throttles_and_avoids_double_log_at_500ms() {
@@ -535,5 +658,59 @@ mod tests {
         assert!(check(21, 1010, true, &mut bucket));
         assert!(check(1, 0, false, &mut bucket));
         assert_eq!(bucket, 0);
+    }
+
+    #[test]
+    fn ecat_health_tracker_separates_frame_losses_rescued_retries_and_delayed_link_drops() {
+        let mut tracker = EcatHealthTracker::default();
+        let mut report = EtherCATReport::default();
+        assert!(report.all_subdevices_operational);
+
+        // Rescued retries while carrier is up count toward frame_losses_total + rescued_retries_total.
+        tracker.record_event(&rescued(10, 2, false), &mut report);
+        assert_eq!(report.rescued_retries_total, 2);
+        assert_eq!(report.frame_losses_total, 2);
+        assert_eq!(report.failed_cycles_total, 0);
+        assert_eq!(report.link_drops_total, 0);
+        assert!(!report.carrier_down);
+
+        // Delayed link drop ("half-open" coupler): first 2 cycles report carrier_down = false,
+        // then cycles 3..5 report carrier_down = true -> counted as exactly ONE link drop episode.
+        tracker.record_event(&hard_failure(20, 1, false), &mut report);
+        tracker.record_event(&hard_failure(21, 2, false), &mut report);
+        assert_eq!(report.frame_losses_total, 4);
+        assert_eq!(report.link_drops_total, 0);
+        assert!(!report.carrier_down);
+
+        tracker.record_event(&hard_failure(22, 3, true), &mut report);
+        tracker.record_event(&hard_failure(23, 4, true), &mut report);
+        tracker.record_event(&hard_failure(24, 5, true), &mut report);
+        assert_eq!(report.link_drops_total, 1);
+        assert_eq!(report.frame_losses_total, 4);
+        assert!(report.carrier_down);
+
+        // While stuck waiting in cycle 25 (cycle = last_error + 1), carrier_down stays active.
+        tracker.on_cycle_observed(25, &mut report);
+        assert!(report.carrier_down);
+
+        // Once cycle advances to 26 (at least one clean tx_rx succeeded), episode closes.
+        tracker.on_cycle_observed(26, &mut report);
+        assert!(!report.carrier_down);
+
+        // A later second unplug starts a new episode and increments link_drops_total to 2.
+        tracker.record_event(&hard_failure(100, 1, true), &mut report);
+        assert_eq!(report.link_drops_total, 2);
+        assert!(report.carrier_down);
+
+        // Report window reset preserves totals, carrier_down, and operational status.
+        report.all_subdevices_operational = false;
+        report.reset();
+        assert_eq!(report.failed_cycles, 0);
+        assert_eq!(report.max_consecutive_failures, 0);
+        assert_eq!(report.frame_losses_total, 4);
+        assert_eq!(report.rescued_retries_total, 2);
+        assert_eq!(report.link_drops_total, 2);
+        assert!(report.carrier_down);
+        assert!(!report.all_subdevices_operational);
     }
 }

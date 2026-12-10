@@ -151,8 +151,8 @@ impl TimingsReport {
 }
 
 // --- ethercat ---
-/// Counts the cycles the EtherCAT controller failed to exchange a frame in OP
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Tracks EtherCAT frame losses, rescued retries, link-drop episodes, and bus OP health.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtherCATReport {
     /// cycles in this report window whose frame was lost (tx_rx failed)
     pub failed_cycles: u32,
@@ -162,6 +162,36 @@ pub struct EtherCATReport {
 
     /// longest run of consecutive failed cycles in this report window
     pub max_consecutive_failures: u32,
+
+    /// lost frames (hard failures + rescued retries) observed while carrier was up
+    pub frame_losses_total: u64,
+
+    /// frames recovered internally via PDU retries
+    pub rescued_retries_total: u64,
+
+    /// distinct link-drop episodes where at least one cycle observed `carrier_down == true`
+    pub link_drops_total: u64,
+
+    /// true while the active disturbance episode reports link-down on the NIC
+    pub carrier_down: bool,
+
+    /// true when all discovered EtherCAT subdevices are currently in OP
+    pub all_subdevices_operational: bool,
+}
+
+impl Default for EtherCATReport {
+    fn default() -> Self {
+        Self {
+            failed_cycles: 0,
+            failed_cycles_total: 0,
+            max_consecutive_failures: 0,
+            frame_losses_total: 0,
+            rescued_retries_total: 0,
+            link_drops_total: 0,
+            carrier_down: false,
+            all_subdevices_operational: true,
+        }
+    }
 }
 
 impl EtherCATReport {

@@ -160,6 +160,7 @@ impl<T: RuntimeTransport> Runtime<T> {
         session.send_event(RuntimeInitEvent::BuildingMachines)?;
 
         let export_count = Rc::new(Cell::new(0));
+        let ethercat_all_op = Rc::new(Cell::new(true));
 
         let mut journals = Journals::default();
 
@@ -176,6 +177,7 @@ impl<T: RuntimeTransport> Runtime<T> {
         } else {
             utils::build_machines(
                 export_count.clone(),
+                ethercat_all_op.clone(),
                 &machine_registry,
                 &hardware_registry,
                 ecat_controller.as_ref().map(|v| v.get_channel()),
@@ -223,14 +225,22 @@ impl<T: RuntimeTransport> Runtime<T> {
             session.send_event(RuntimeInitEvent::MachineBuildCompleted { ident, result })?;
         }
 
+        let initial_all_op = ecat_controller
+            .as_ref()
+            .is_none_or(|controller| controller.check_all_op());
+        ethercat_all_op.set(initial_all_op);
+        let mut initial_report = qitech_framework_core::report::RuntimeReport::default();
+        initial_report.ethercat.all_subdevices_operational = initial_all_op;
+
         // --- return initialized runtime ---
         let mut rt = Runtime {
             machine_registry,
             hardware_registry,
             export_count,
+            ethercat_all_op,
             journals,
             resources,
-            report: Default::default(),
+            report: initial_report,
             machine_instances,
             sub_devices,
             ecat_controller,
@@ -243,6 +253,7 @@ impl<T: RuntimeTransport> Runtime<T> {
             // set into future so first export always succeeds
             last_export_ts: Instant::now() - Duration::from_secs(420),
             last_ecat_error_milestone_bucket: 0,
+            ecat_health_tracker: Default::default(),
             config_mode,
         };
 
