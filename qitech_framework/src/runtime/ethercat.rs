@@ -302,6 +302,10 @@ pub fn setup(controller: &EtherCATController) -> RuntimeInitializeResult<Vec<Eth
                 modules.into_iter().map(|module| {
                     let coupler_start_tx = coupler_subdev.start_tx;
                     let coupler_start_rx = coupler_subdev.start_rx;
+
+                    // FIXME: This might actually be wrong if the bus coupler is not at index 0,
+                    // becaues it wont have its correct offset asigned in pre op.
+                    // See https://github.com/qitechgmbh/qitech_lib/issues/199
                     convert_module_to_meta_ethercat_device(
                         &module,
                         coupler_start_tx,
@@ -357,6 +361,9 @@ pub fn finalize(
         .map_err(|err: ChannelError| EtherCATInitializeError::FailedToGetSubDevices(err.into()))?;
 
     for (meta, _) in sub_devices {
+        // We skip modules and (hope) assume that bus coupler had its offsets correct when we were
+        // calculcating each modules offset.
+        // See https://github.com/qitechgmbh/qitech_lib/issues/199
         if meta.module_index.is_some() {
             continue;
         }
