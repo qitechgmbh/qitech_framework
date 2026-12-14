@@ -20,4 +20,4 @@ tracing.workspace = true
 # clickhouse = { workspace = true, features = ["inserter", "chrono"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }

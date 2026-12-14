@@ -52,14 +52,13 @@ pub async fn run<T: ControllerTransport + 'static>(
 
     // --- wait for tasks to finish ---
     while let Some(result) = tasks.join_next().await {
-        match result {
-            Ok(()) => {}
-            Err(error) if error.is_panic() => {
-                tracing::error!(%error, "hub task panicked");
-            }
-            Err(error) => {
-                tracing::debug!(%error, "hub task cancelled");
-            }
+        let Err(error) = result else {
+            continue;
+        };
+        if error.is_panic() {
+            tracing::error!(%error, "hub task panicked");
+        } else {
+            tracing::debug!(%error, "hub task cancelled");
         }
     }
 
@@ -73,13 +72,21 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
+    use arc_swap::ArcSwap;
+    use qitech_framework_core::ident::MachineIdentification;
+    use qitech_framework_core::ident::MachineInstanceIdentification;
+    use qitech_framework_core::request::RuntimeRequestKind;
     use qitech_framework_core::session;
+    use tokio::sync::Notify;
+    use tokio::sync::mpsc;
     use tokio::sync::watch;
 
     use crate::Actor;
     use crate::ActorContext;
     use crate::HubConfiguration;
     use crate::Listener;
+    use crate::MachineRegistry;
+    use crate::SchemaRegistry;
 
     struct DisconnectListener {
         calls: Arc<AtomicUsize>,
@@ -89,43 +96,56 @@ mod tests {
     impl Listener for DisconnectListener {
         fn on_runtime_disconnected(&mut self) {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            _ = self.lost_tx.send(true);
+            self.lost_tx
+                .send(true)
+                .expect("flush actor should still hold watch receiver");
         }
     }
 
     struct FlushActor {
         lost_rx: watch::Receiver<bool>,
+        allow_flush: Arc<Notify>,
         flushed: Arc<AtomicUsize>,
     }
 
     impl Actor for FlushActor {
         async fn run(mut self, _ctx: ActorContext) {
-            while !*self.lost_rx.borrow_and_update() {
-                if self.lost_rx.changed().await.is_err() {
-                    return;
-                }
+            if self.lost_rx.wait_for(|lost| *lost).await.is_err() {
+                return;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.allow_flush.notified().await;
             self.flushed.fetch_add(1, Ordering::SeqCst);
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hub_notifies_disconnect_and_exits_cleanly_when_runtime_provider_drops() {
         let (provider_runtime, provider_controller) = session::mpsc(8);
         let calls = Arc::new(AtomicUsize::new(0));
         let flushed = Arc::new(AtomicUsize::new(0));
         let (lost_tx, lost_rx) = watch::channel(false);
+        let mut lost_observer = lost_rx.clone();
+        let allow_flush = Arc::new(Notify::new());
+        let allow_flush_trigger = Arc::clone(&allow_flush);
 
         let config = HubConfiguration::new()
             .listener(DisconnectListener {
-                calls: calls.clone(),
+                calls: Arc::clone(&calls),
                 lost_tx,
             })
             .actor(FlushActor {
                 lost_rx,
-                flushed: flushed.clone(),
+                allow_flush,
+                flushed: Arc::clone(&flushed),
             });
+
+        tokio::spawn(async move {
+            lost_observer
+                .wait_for(|lost| *lost)
+                .await
+                .expect("disconnect listener must notify watch channel");
+            allow_flush_trigger.notify_one();
+        });
 
         drop(provider_runtime);
 
@@ -143,31 +163,25 @@ mod tests {
 
     #[tokio::test]
     async fn actor_send_request_returns_recv_error_when_transaction_manager_dropped() {
-        let (request_tx, request_rx) = tokio::sync::mpsc::channel(1);
+        let (request_tx, request_rx) = mpsc::channel(1);
         drop(request_rx);
         let ctx = ActorContext {
-            schemas: Arc::new(arc_swap::ArcSwap::from_pointee(
-                crate::SchemaRegistry::default(),
-            )),
-            machines: Arc::new(arc_swap::ArcSwap::from_pointee(
-                crate::MachineRegistry::default(),
-            )),
+            schemas: Arc::new(ArcSwap::from_pointee(SchemaRegistry::default())),
+            machines: Arc::new(ArcSwap::from_pointee(MachineRegistry::default())),
             request_tx,
         };
-        let target = qitech_framework_core::ident::MachineInstanceIdentification {
-            machine: qitech_framework_core::ident::MachineIdentification {
+        let target = MachineInstanceIdentification {
+            machine: MachineIdentification {
                 vendor_id: 1,
                 machine_id: 2,
             },
             serial: 3,
         };
         let res = ctx
-            .send_request(
-                qitech_framework_core::request::RuntimeRequestKind::ExecuteCommand {
-                    target,
-                    path: "mode.standby".to_string(),
-                },
-            )
+            .send_request(RuntimeRequestKind::ExecuteCommand {
+                target,
+                path: "mode.standby".to_string(),
+            })
             .await;
         assert!(res.is_err());
     }
