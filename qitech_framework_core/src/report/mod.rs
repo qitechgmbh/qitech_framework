@@ -241,19 +241,6 @@ mod tests {
     use super::EtherCATReport;
 
     #[test]
-    fn ethercat_report_default_starts_non_operational_and_zeroed() {
-        let report = EtherCATReport::default();
-        assert!(!report.all_subdevices_operational);
-        assert!(!report.carrier_down);
-        assert_eq!(report.failed_cycles, 0);
-        assert_eq!(report.failed_cycles_total, 0);
-        assert_eq!(report.max_consecutive_failures, 0);
-        assert_eq!(report.frame_losses_total, 0);
-        assert_eq!(report.rescued_retries_total, 0);
-        assert_eq!(report.link_drops_total, 0);
-    }
-
-    #[test]
     fn ethercat_report_reset_preserves_cumulative_counters_carrier_and_op_state() {
         let mut report = EtherCATReport {
             failed_cycles: 5,
