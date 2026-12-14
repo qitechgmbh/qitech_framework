@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/readme/header.png" alt="QiTech Framework: direct electronics control from any PC, no PLC required" width="100%">
+  <img src="docs/readme/header.png" alt="QiTech: direct electronics control from any PC, no PLC required" width="100%">
 </p>
 
 <h1 align="center">Next-Gen Machine Software</h1>
 
 <p align="center">
-  <a href="https://github.com/qitechgmbh/control/stargazers"><img src="https://img.shields.io/badge/framework%20stars-300%2B-FFB600?style=flat" alt="QiTech Framework stars: 300+"></a>
+  <a href="https://github.com/qitechgmbh/control/stargazers"><img src="https://img.shields.io/badge/QiTech%20stars-300%2B-FFB600?style=flat" alt="QiTech stars: 300+"></a>
   <a href="https://www.youtube.com/@qitechde"><img src="https://img.shields.io/badge/youtube%20views-5M%2B-e36209?style=flat" alt="5M+ YouTube views"></a>
   <img src="https://img.shields.io/badge/machines-100%2B%20in%20field-e36209?style=flat" alt="100+ machines in the field">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL-2da44e?style=flat" alt="License: LGPL"></a>
@@ -18,8 +18,8 @@
 <p align="center">
   <a href="#architecture">Architecture</a> ·
   <a href="#use-cases">Use cases</a> ·
-  <a href="#qitech-core-repo-overview-quick-start-tui">QiTech Core Repo Overview</a> ·
-  <a href="https://github.com/qitechgmbh/qitech_framework/wiki">Wiki Core</a>
+  <a href="#qitech-framework-repo-overview-quick-start-tui">QiTech Framework Repo Overview</a> ·
+  <a href="https://github.com/qitechgmbh/qitech_framework/wiki">Wiki Framework</a>
 </p>
 
 <table>
@@ -40,13 +40,13 @@
 ## Architecture
 
 <p align="center">
-  <img src="docs/readme/architecture.png" alt="QiTech Framework architecture: qitech_control, qitech_core and qitech_lib, two use cases, on top of I/O modules from any vendor" width="100%">
+  <img src="docs/readme/architecture.png" alt="QiTech architecture: qitech_control, qitech_framework and qitech_lib, two use cases, on top of I/O modules from any vendor" width="100%">
 </p>
 
-Our framework is modular. This repo, QiTech Core (legacy name: `qitech_framework`), is the machine runtime in the middle: machine lifecycle, EtherCAT and Modbus binding, schemas and properties, the TUI and the Hub session layer. It builds on the drivers of [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib). Our own [QiTech machines](https://www.youtube.com/watch?v=-oit9mrCWc4) run [`qitech_control`](https://github.com/qitechgmbh/control). You can clone this or give it to your agents as a reference.
+Our software is modular. This repo, QiTech Framework, is the machine runtime in the middle: machine lifecycle, EtherCAT and Modbus binding, schemas and properties, the TUI and the Hub session layer. It builds on the drivers of [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib). Our own [QiTech machines](https://www.youtube.com/watch?v=-oit9mrCWc4) run [`qitech_control`](https://github.com/qitechgmbh/control). You can clone this or give it to your agents as a reference.
 
 **Use case A: Clone everything**<br>
-For your machines, put your UI and business logic in your own repo, for example `companyxy_control`, on top of [`qitech_core`](https://github.com/qitechgmbh/qitech_framework) (legacy name: `qitech_framework`). Start here for use case A.
+For your machines, put your UI and business logic in your own repo, for example `companyxy_control`, on top of [`qitech_framework`](https://github.com/qitechgmbh/qitech_framework). Start here for use case A.
 
 **Use case B: Drivers only**<br>
 Use only [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib) for direct electronics control, as a drop-in replacement for your PLC.
@@ -87,7 +87,7 @@ Use only [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib) for direct ele
 
 ---
 
-## QiTech Core repo: Overview, Quick start, TUI
+## QiTech Framework repo: Overview, Quick start, TUI
 
 Clone it, or give it to your agents as a reference. The crates in this repo are still named `qitech_framework_*`.
 
@@ -148,14 +148,14 @@ Keys: `↑` `↓` move, `←` `→` switch tabs, `Enter` edit or run, `Space` hi
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="https://www.youtube.com/watch?v=kMM4A4GWYBw&amp;t=724s"><img src="docs/readme/video-tui.jpg" alt="QiTech Core TUI in our first industrial project"></a><br>
+      <a href="https://www.youtube.com/watch?v=kMM4A4GWYBw&amp;t=724s"><img src="docs/readme/video-tui.jpg" alt="QiTech Framework TUI in our first industrial project"></a><br>
       <b><a href="https://www.youtube.com/watch?v=kMM4A4GWYBw&amp;t=724s">TUI in our first industrial project</a></b><br>
       <sub>Testing EtherCAT terminals and commissioning from the terminal (from 12:04)</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/readme/video-coming-soon.jpg" alt="Coming soon"><br>
       <b>Coming soon</b><br>
-      <sub>Next video on QiTech Core</sub>
+      <sub>Next video on QiTech Framework</sub>
     </td>
   </tr>
 </table>
@@ -191,7 +191,7 @@ All supported terminals and devices are listed in [`qitech_lib`](https://github.
 
 ## Documentation
 
-**[Full QiTech Core documentation in our wiki](https://github.com/qitechgmbh/qitech_framework/wiki)**<br>
+**[Full QiTech Framework documentation in our wiki](https://github.com/qitechgmbh/qitech_framework/wiki)**<br>
 Guides (Creating a Machine, minimal examples for Beckhoff and WAGO), concepts (Resources, Quantities and Units, Vendors, Journals, Reports, Subscriptions, Protocol) and the TUI and Hub controllers.
 
 ## Contributing
@@ -211,7 +211,7 @@ Issues and pull requests are welcome. New example machine, better docs, a bug fr
       We are also working on TÜV-verified, compliant update modules with public key infrastructure, admin roles and 2FA for all machines. This matters most if you ship many machines into the EU.
     </td>
     <td valign="top">
-      QiTech Framework does not run safety logic. Safety comes from autonomous safety modules from WAGO or Beckhoff, or from external PILZ safety PLCs.<br><br>
+      QiTech software does not run safety logic. Safety comes from autonomous safety modules from WAGO or Beckhoff, or from external PILZ safety PLCs.<br><br>
       We are building <code>qitech_safety_lib</code>: drivers and diagnostics for all safety modules. It will be source-available under a commercial license.
     </td>
   </tr>
