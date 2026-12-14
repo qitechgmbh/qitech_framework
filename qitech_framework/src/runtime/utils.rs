@@ -8,6 +8,7 @@ use qitech_lib::ethercat_hal::ChannelError;
 use qitech_lib::ethercat_hal::EtherCATThreadChannel;
 
 use crate::machine::BuildContext;
+use crate::machine::Hardware;
 use crate::machine::hardware::MachineDeviceInfo;
 use crate::resource::Journals;
 use crate::resource::ResourceRegistry;
@@ -75,95 +76,98 @@ pub fn write_machine_device_info(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_machines(
-    export_count: Rc<Cell<u64>>,
-    ethercat_all_op: Rc<Cell<bool>>,
-    machine_registry: &MachineRegistry,
-    hardware_registry: &HardwareRegistry,
-    ecat_interface: Option<EtherCATThreadChannel>,
-    journals: &mut Journals,
-    resources: &mut ResourceRegistry,
-    machine_instances: &mut Vec<MachineInstance>,
-) -> Vec<(MachineInstanceIdentification, Result<(), BuildError>)> {
-    let mut results: Vec<(MachineInstanceIdentification, Result<(), BuildError>)> = Vec::new();
+pub(crate) struct BuildMachinesContext<'a> {
+    pub export_count: &'a Rc<Cell<u64>>,
+    pub ethercat_all_op: &'a Rc<Cell<bool>>,
+    pub machine_registry: &'a MachineRegistry,
+    pub hardware_registry: &'a HardwareRegistry,
+    pub ecat_interface: Option<EtherCATThreadChannel>,
+    pub journals: &'a mut Journals,
+    pub resources: &'a mut ResourceRegistry,
+    pub machine_instances: &'a mut Vec<MachineInstance>,
+}
 
-    for (instance_id, hardware) in hardware_registry {
-        // --- skip machines that are already instantiated ---
-        if machine_instances.iter().any(|m| m.ident == *instance_id) {
+pub(crate) fn build_machines(
+    mut ctx: BuildMachinesContext<'_>,
+) -> Vec<(MachineInstanceIdentification, Result<(), BuildError>)> {
+    let mut results = Vec::new();
+
+    for (instance_id, hardware) in ctx.hardware_registry {
+        if ctx
+            .machine_instances
+            .iter()
+            .any(|machine| machine.ident == *instance_id)
+        {
             continue;
         }
 
-        let ident = instance_id.machine;
-
-        let Some(entry) = machine_registry.get(&ident) else {
-            results.push((*instance_id, Err(BuildError::MachineTypeNotRegistered)));
-            continue;
-        };
-
-        let mut ctx = BuildContext {
-            ident: *instance_id,
-            schema: &entry.schema,
-            export_count: export_count.clone(),
-            type_id: entry.type_id,
-            type_name: entry.type_name,
-            ethercat_interface: ecat_interface.clone(),
-            ethercat_all_op: ethercat_all_op.clone(),
-            hardware: hardware.clone(),
-            journals,
-            config: resources.config_properties.register(),
-            state: resources.state_properties.register(),
-            measurements: resources.measurements.register(),
-            journals_temp: Journals::default(),
-            config_registered: Default::default(),
-            state_registered: Default::default(),
-            measurements_registered: Default::default(),
-            commands_registered: Default::default(),
-            events_registered: Default::default(),
-        };
-
-        let machine = match (entry.build)(&mut ctx) {
-            Ok(v) => v,
-            Err(e) => {
-                results.push((*instance_id, Err(e)));
-
-                continue;
-            }
-        };
-
-        // --- commit allocations ---
-        ctx.config.commit();
-        ctx.state.commit();
-        ctx.measurements.commit();
-
-        // --- import records from temp journal into export journal ---
-        ctx.journals
-            .config_property
-            .import(ctx.journals_temp.config_property);
-
-        ctx.journals
-            .state_property
-            .import(ctx.journals_temp.state_property);
-
-        ctx.journals.command.import(ctx.journals_temp.command);
-        ctx.journals.event.import(ctx.journals_temp.event);
-
-        // --- extract metadata ---
-        let configs = ctx.config_registered;
-        let commands = ctx.commands_registered;
-
-        // --- create instance ---
-        machine_instances.push(MachineInstance {
-            ident: *instance_id,
-            machine,
-            configs,
-            commands,
-            subscriptions: Default::default(),
-        });
-
-        // --- record outcome ---
-        results.push((*instance_id, Ok(())));
+        let outcome = build_machine_instance(*instance_id, hardware, &mut ctx);
+        results.push((*instance_id, outcome));
     }
 
     results
+}
+
+fn build_machine_instance(
+    instance_id: MachineInstanceIdentification,
+    hardware: &[Hardware],
+    ctx: &mut BuildMachinesContext<'_>,
+) -> Result<(), BuildError> {
+    let Some(entry) = ctx.machine_registry.get(&instance_id.machine) else {
+        return Err(BuildError::MachineTypeNotRegistered);
+    };
+
+    let mut build_ctx = BuildContext {
+        ident: instance_id,
+        schema: &entry.schema,
+        export_count: Rc::clone(ctx.export_count),
+        type_id: entry.type_id,
+        type_name: entry.type_name,
+        ethercat_interface: ctx.ecat_interface.clone(),
+        ethercat_all_op: Rc::clone(ctx.ethercat_all_op),
+        hardware: hardware.to_vec(),
+        journals: ctx.journals,
+        config: ctx.resources.config_properties.register(),
+        state: ctx.resources.state_properties.register(),
+        measurements: ctx.resources.measurements.register(),
+        journals_temp: Journals::default(),
+        config_registered: Default::default(),
+        state_registered: Default::default(),
+        measurements_registered: Default::default(),
+        commands_registered: Default::default(),
+        events_registered: Default::default(),
+    };
+
+    let machine = (entry.build)(&mut build_ctx)?;
+
+    build_ctx.config.commit();
+    build_ctx.state.commit();
+    build_ctx.measurements.commit();
+
+    build_ctx
+        .journals
+        .config_property
+        .import(build_ctx.journals_temp.config_property);
+    build_ctx
+        .journals
+        .state_property
+        .import(build_ctx.journals_temp.state_property);
+    build_ctx
+        .journals
+        .command
+        .import(build_ctx.journals_temp.command);
+    build_ctx
+        .journals
+        .event
+        .import(build_ctx.journals_temp.event);
+
+    ctx.machine_instances.push(MachineInstance {
+        ident: instance_id,
+        machine,
+        configs: build_ctx.config_registered,
+        commands: build_ctx.commands_registered,
+        subscriptions: Default::default(),
+    });
+
+    Ok(())
 }

@@ -7,6 +7,7 @@ use std::time::Instant;
 use qitech_framework_core::report::EtherCATStatus;
 use qitech_framework_core::report::ResourceKind;
 use qitech_framework_core::report::RuntimeInitEvent;
+use qitech_framework_core::report::RuntimeReport;
 use qitech_framework_core::report::XtremModuleMetadata;
 use qitech_framework_core::schema::MachineSchema;
 use qitech_framework_core::session::RuntimeSessionProvider;
@@ -160,7 +161,7 @@ impl<T: RuntimeTransport> Runtime<T> {
         session.send_event(RuntimeInitEvent::BuildingMachines)?;
 
         let export_count = Rc::new(Cell::new(0));
-        let ethercat_all_op = Rc::new(Cell::new(true));
+        let ethercat_all_op = Rc::new(Cell::new(ecat_controller.is_none()));
 
         let mut journals = Journals::default();
 
@@ -175,16 +176,16 @@ impl<T: RuntimeTransport> Runtime<T> {
         let build_outcomes = if config_mode {
             Default::default()
         } else {
-            utils::build_machines(
-                export_count.clone(),
-                ethercat_all_op.clone(),
-                &machine_registry,
-                &hardware_registry,
-                ecat_controller.as_ref().map(|v| v.get_channel()),
-                &mut journals,
-                &mut resources,
-                &mut machine_instances,
-            )
+            utils::build_machines(utils::BuildMachinesContext {
+                export_count: &export_count,
+                ethercat_all_op: &ethercat_all_op,
+                machine_registry: &machine_registry,
+                hardware_registry: &hardware_registry,
+                ecat_interface: ecat_controller.as_ref().map(|v| v.get_channel()),
+                journals: &mut journals,
+                resources: &mut resources,
+                machine_instances: &mut machine_instances,
+            })
         };
 
         // --- finalize ethercat ---
@@ -229,7 +230,7 @@ impl<T: RuntimeTransport> Runtime<T> {
             .as_ref()
             .is_none_or(|controller| controller.check_all_op());
         ethercat_all_op.set(initial_all_op);
-        let mut initial_report = qitech_framework_core::report::RuntimeReport::default();
+        let mut initial_report = RuntimeReport::default();
         initial_report.ethercat.all_subdevices_operational = initial_all_op;
 
         // --- return initialized runtime ---

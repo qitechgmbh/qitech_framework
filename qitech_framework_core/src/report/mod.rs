@@ -152,7 +152,7 @@ impl TimingsReport {
 
 // --- ethercat ---
 /// Tracks EtherCAT frame losses, rescued retries, link-drop episodes, and bus OP health.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtherCATReport {
     /// cycles in this report window whose frame was lost (tx_rx failed)
     pub failed_cycles: u32,
@@ -177,21 +177,6 @@ pub struct EtherCATReport {
 
     /// true when all discovered EtherCAT subdevices are currently in OP
     pub all_subdevices_operational: bool,
-}
-
-impl Default for EtherCATReport {
-    fn default() -> Self {
-        Self {
-            failed_cycles: 0,
-            failed_cycles_total: 0,
-            max_consecutive_failures: 0,
-            frame_losses_total: 0,
-            rescued_retries_total: 0,
-            link_drops_total: 0,
-            carrier_down: false,
-            all_subdevices_operational: true,
-        }
-    }
 }
 
 impl EtherCATReport {
@@ -248,5 +233,52 @@ impl fmt::Display for ResourceKind {
             ResourceKind::Command => write!(f, "Command"),
             ResourceKind::Event => write!(f, "Event"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EtherCATReport;
+
+    #[test]
+    fn ethercat_report_default_starts_non_operational_and_zeroed() {
+        let report = EtherCATReport::default();
+        assert!(!report.all_subdevices_operational);
+        assert!(!report.carrier_down);
+        assert_eq!(report.failed_cycles, 0);
+        assert_eq!(report.failed_cycles_total, 0);
+        assert_eq!(report.max_consecutive_failures, 0);
+        assert_eq!(report.frame_losses_total, 0);
+        assert_eq!(report.rescued_retries_total, 0);
+        assert_eq!(report.link_drops_total, 0);
+    }
+
+    #[test]
+    fn ethercat_report_reset_preserves_cumulative_counters_carrier_and_op_state() {
+        let mut report = EtherCATReport {
+            failed_cycles: 5,
+            failed_cycles_total: 42,
+            max_consecutive_failures: 4,
+            frame_losses_total: 17,
+            rescued_retries_total: 9,
+            link_drops_total: 3,
+            carrier_down: true,
+            all_subdevices_operational: true,
+        };
+
+        report.reset();
+
+        assert_eq!(report.failed_cycles, 0);
+        assert_eq!(report.max_consecutive_failures, 0);
+        assert_eq!(report.failed_cycles_total, 42);
+        assert_eq!(report.frame_losses_total, 17);
+        assert_eq!(report.rescued_retries_total, 9);
+        assert_eq!(report.link_drops_total, 3);
+        assert!(report.carrier_down);
+        assert!(report.all_subdevices_operational);
+
+        report.all_subdevices_operational = false;
+        report.reset();
+        assert!(!report.all_subdevices_operational);
     }
 }
