@@ -1,9 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use qitech_framework_core::report::RuntimeReport;
 use qitech_framework_core::request::RuntimeRequest;
-use qitech_framework_core::request::RuntimeResponse;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 
@@ -60,45 +57,25 @@ pub async fn run(
             }
 
             report = report_rx.recv() => {
-                if !handle_report_message(report, &mut pending) {
-                    return;
+                let report = match report {
+                    Ok(report) => report,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "transaction manager lagged on reports");
+                        continue;
+                    }
+                };
+
+                for response in &report.responses {
+                    let Some(tx) = pending.remove(&response.request_id) else {
+                        continue;
+                    };
+
+                    // Caller may have dropped its response receiver.
+                    let _ = tx.send(response.result.clone());
                 }
             }
         }
-    }
-}
-
-fn handle_report_message(
-    result: Result<Arc<RuntimeReport>, broadcast::error::RecvError>,
-    pending: &mut HashMap<u64, RuntimeRequestResponder>,
-) -> bool {
-    result.map_or_else(handle_report_recv_error, |report| {
-        dispatch_report_responses(&report.responses, pending);
-        true
-    })
-}
-
-fn handle_report_recv_error(err: broadcast::error::RecvError) -> bool {
-    match err {
-        broadcast::error::RecvError::Closed => false,
-        broadcast::error::RecvError::Lagged(skipped) => {
-            tracing::warn!(skipped, "transaction manager lagged on reports");
-            true
-        }
-    }
-}
-
-fn dispatch_report_responses(
-    responses: &[RuntimeResponse],
-    pending: &mut HashMap<u64, RuntimeRequestResponder>,
-) {
-    for response in responses {
-        let Some(tx) = pending.remove(&response.request_id) else {
-            continue;
-        };
-
-        // Caller may have dropped its response receiver.
-        let _ = tx.send(response.result.clone());
     }
 }
 

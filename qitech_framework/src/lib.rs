@@ -134,54 +134,30 @@ where
 
     tokio::select! {
         hub_result = &mut hub_fut => {
-            await_runtime_after_hub_exit(hub_result, runtime_done_rx, grace_period, join_runtime)
+            hub_result.map_err(|code| anyhow::anyhow!("hub exited with error code {code}"))?;
+            if tokio::time::timeout(grace_period, &mut runtime_done_rx)
                 .await
+                .is_ok()
+            {
+                return join_runtime().await;
+            }
+            Ok(())
         }
         _ = &mut runtime_done_rx => {
             // Allow the hub a brief window to deliver on_runtime_disconnected()
             // and let actors flush (e.g. Socket.IO) before dropping the hub future.
-            await_hub_grace_shutdown(hub_fut, grace_period).await;
+            match tokio::time::timeout(grace_period, &mut hub_fut).await {
+                Ok(Ok(())) => tracing::debug!("hub exited cleanly within shutdown grace period"),
+                Ok(Err(code)) => {
+                    tracing::warn!(code, "hub exited with error during runtime shutdown");
+                }
+                Err(_) => tracing::warn!(
+                    grace_period_ms = u64::try_from(grace_period.as_millis()).unwrap_or(u64::MAX),
+                    "hub did not exit within shutdown grace period"
+                ),
+            }
             join_runtime().await
         }
-    }
-}
-
-async fn await_runtime_after_hub_exit<J, JFut>(
-    hub_result: Result<(), i64>,
-    runtime_done_rx: tokio::sync::oneshot::Receiver<()>,
-    grace_period: Duration,
-    join_runtime: J,
-) -> anyhow::Result<()>
-where
-    J: FnOnce() -> JFut,
-    JFut: Future<Output = anyhow::Result<()>>,
-{
-    hub_result.map_err(|code| anyhow::anyhow!("hub exited with error code {code}"))?;
-    if tokio::time::timeout(grace_period, runtime_done_rx)
-        .await
-        .is_ok()
-    {
-        return join_runtime().await;
-    }
-    Ok(())
-}
-
-async fn await_hub_grace_shutdown<F>(hub_fut: F, grace_period: Duration)
-where
-    F: Future<Output = Result<(), i64>>,
-{
-    let Ok(hub_result) = tokio::time::timeout(grace_period, hub_fut).await else {
-        tracing::warn!(
-            grace_period_ms = u64::try_from(grace_period.as_millis()).unwrap_or(u64::MAX),
-            "hub did not exit within shutdown grace period"
-        );
-        return;
-    };
-
-    if let Err(code) = hub_result {
-        tracing::warn!(code, "hub exited with error during runtime shutdown");
-    } else {
-        tracing::debug!("hub exited cleanly within shutdown grace period");
     }
 }
 

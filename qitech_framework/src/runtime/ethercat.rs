@@ -357,8 +357,32 @@ fn transition_to_preop(controller: &EtherCATController) -> EtherCATInitializeRes
             return Err(controller_exited_error(controller, "Init -> PreOp"));
         }
 
-        if try_preop_attempt(controller, attempt)? {
+        if let Err(err) =
+            controller.change_state(ethercat_hal::EtherCATState::PreOp, PREOP_ATTEMPT_TIMEOUT)
+        {
+            let last_failure = controller.get_last_transition_failure();
+            tracing::warn!(
+                attempt,
+                max_attempts = MAX_PREOP_ATTEMPTS,
+                %err,
+                ?last_failure,
+                "Init -> PreOp transition failed"
+            );
+            if is_controller_finished(controller) {
+                return Err(controller_exited_error(controller, "Init -> PreOp"));
+            }
+        } else if controller.get_state() == ethercat_hal::EtherCATState::PreOp
+            && controller.get_subdevice_count() > 0
+        {
             return Ok(());
+        } else {
+            tracing::warn!(
+                attempt,
+                max_attempts = MAX_PREOP_ATTEMPTS,
+                state = ?controller.get_state(),
+                subdevice_count = controller.get_subdevice_count(),
+                "Init -> PreOp completed without subdevices"
+            );
         }
 
         if attempt < MAX_PREOP_ATTEMPTS {
@@ -373,43 +397,6 @@ fn transition_to_preop(controller: &EtherCATController) -> EtherCATInitializeRes
     }
 
     Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout)
-}
-
-fn try_preop_attempt(
-    controller: &EtherCATController,
-    attempt: u32,
-) -> EtherCATInitializeResult<bool> {
-    if let Err(err) =
-        controller.change_state(ethercat_hal::EtherCATState::PreOp, PREOP_ATTEMPT_TIMEOUT)
-    {
-        let last_failure = controller.get_last_transition_failure();
-        tracing::warn!(
-            attempt,
-            max_attempts = MAX_PREOP_ATTEMPTS,
-            %err,
-            ?last_failure,
-            "Init -> PreOp transition failed"
-        );
-        if is_controller_finished(controller) {
-            return Err(controller_exited_error(controller, "Init -> PreOp"));
-        }
-        return Ok(false);
-    }
-
-    if controller.get_state() == ethercat_hal::EtherCATState::PreOp
-        && controller.get_subdevice_count() > 0
-    {
-        return Ok(true);
-    }
-
-    tracing::warn!(
-        attempt,
-        max_attempts = MAX_PREOP_ATTEMPTS,
-        state = ?controller.get_state(),
-        subdevice_count = controller.get_subdevice_count(),
-        "Init -> PreOp completed without subdevices"
-    );
-    Ok(false)
 }
 
 fn preop_retry_backoff(attempt: u32) -> Duration {

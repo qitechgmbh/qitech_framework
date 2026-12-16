@@ -3,7 +3,6 @@ use std::sync::Arc;
 use qitech_framework_core::request::RuntimeRequest;
 use qitech_framework_core::session::ControllerSessionProvider;
 use qitech_framework_core::session::ControllerTransport;
-use qitech_framework_core::session::controller::SessionHandshake;
 use qitech_framework_core::session::error::SchemaSyncError;
 use qitech_framework_core::session::error::TransportError;
 use tokio::sync::mpsc;
@@ -26,12 +25,23 @@ pub async fn run<T: ControllerTransport>(
     loop {
         tracing::info!("connecting to runtime");
 
-        let connect_outcome =
-            connect_runtime_session(&mut provider, &mut listeners, &mut notified_disconnect).await;
-        let session = match connect_outcome {
-            ConnectOutcome::Connected(session) => session,
-            ConnectOutcome::Retry => continue,
-            ConnectOutcome::Disconnected => return,
+        let session = match provider.provide().await {
+            Ok(connection) => {
+                notified_disconnect = false;
+                tracing::info!("runtime connection established");
+                connection
+            }
+
+            Err(TransportError::Disconnected) => {
+                notify_runtime_disconnected(&mut listeners, &mut notified_disconnect);
+                tracing::info!("provider lost connection, stopping SessionManager");
+                return;
+            }
+
+            Err(err) => {
+                tracing::error!(%err, "failed to connect to runtime");
+                continue;
+            }
         };
 
         let session = match session.complete().await {
@@ -161,44 +171,6 @@ pub async fn run<T: ControllerTransport>(
 
         tracing::info!("runtime session ended; reconnecting");
     }
-}
-
-enum ConnectOutcome<T> {
-    Connected(SessionHandshake<T>),
-    Retry,
-    Disconnected,
-}
-
-async fn connect_runtime_session<T: ControllerTransport>(
-    provider: &mut impl ControllerSessionProvider<Transport = T>,
-    listeners: &mut [Box<dyn Listener>],
-    notified_disconnect: &mut bool,
-) -> ConnectOutcome<T> {
-    let outcome = provider
-        .provide()
-        .await
-        .map(ConnectOutcome::Connected)
-        .unwrap_or_else(|err| handle_connect_error(err, listeners, notified_disconnect));
-
-    if matches!(outcome, ConnectOutcome::Connected(_)) {
-        *notified_disconnect = false;
-        tracing::info!("runtime connection established");
-    }
-    outcome
-}
-
-fn handle_connect_error<T>(
-    err: TransportError,
-    listeners: &mut [Box<dyn Listener>],
-    notified_disconnect: &mut bool,
-) -> ConnectOutcome<T> {
-    if matches!(err, TransportError::Disconnected) {
-        notify_runtime_disconnected(listeners, notified_disconnect);
-        tracing::info!("provider lost connection, stopping SessionManager");
-        return ConnectOutcome::Disconnected;
-    }
-    tracing::error!(%err, "failed to connect to runtime");
-    ConnectOutcome::Retry
 }
 
 fn notify_runtime_disconnected(
