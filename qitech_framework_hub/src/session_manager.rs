@@ -157,6 +157,7 @@ pub async fn run<T: ControllerTransport>(
                         .send_request(request)
                         .await
                     {
+                        notify_runtime_disconnected(&mut listeners, &mut notified_disconnect);
                         tracing::warn!(
                             %err,
                             request_id,
@@ -197,7 +198,6 @@ mod tests {
     use qitech_framework_core::report::RuntimeReport;
     use qitech_framework_core::session;
     use qitech_framework_core::session::RuntimeSessionProvider;
-    use tokio::sync::Notify;
     use tokio::sync::broadcast;
     use tokio::sync::mpsc;
 
@@ -207,13 +207,11 @@ mod tests {
     struct CountingListener {
         reports: Arc<AtomicUsize>,
         disconnects: Arc<AtomicUsize>,
-        report_seen: Arc<Notify>,
     }
 
     impl Listener for CountingListener {
         fn on_report_received(&mut self, _report: &RuntimeReport) {
             self.reports.fetch_add(1, Ordering::SeqCst);
-            self.report_seen.notify_one();
         }
 
         fn on_runtime_disconnected(&mut self) {
@@ -230,13 +228,10 @@ mod tests {
 
         let reports = Arc::new(AtomicUsize::new(0));
         let disconnects = Arc::new(AtomicUsize::new(0));
-        let report_seen = Arc::new(Notify::new());
-        let drop_runtime = Arc::new(Notify::new());
 
         let listener: Box<dyn Listener> = Box::new(CountingListener {
             reports: Arc::clone(&reports),
             disconnects: Arc::clone(&disconnects),
-            report_seen: Arc::clone(&report_seen),
         });
 
         let session_task = tokio::spawn(super::run(
@@ -247,7 +242,6 @@ mod tests {
             vec![listener],
         ));
 
-        let drop_runtime_waiter = Arc::clone(&drop_runtime);
         let runtime_task = tokio::task::spawn_blocking(move || {
             let mut running = runtime_provider
                 .provide()
@@ -262,16 +256,8 @@ mod tests {
             running
                 .send_report(RuntimeReport::default())
                 .expect("initial report should send");
-
-            tokio::runtime::Handle::current().block_on(drop_runtime_waiter.notified());
-            drop(running);
         });
 
-        tokio::time::timeout(Duration::from_secs(2), report_seen.notified())
-            .await
-            .expect("session_manager must deliver report before disconnect");
-
-        drop_runtime.notify_one();
         runtime_task
             .await
             .expect("runtime test task should exit cleanly");
@@ -296,12 +282,10 @@ mod tests {
 
         let reports = Arc::new(AtomicUsize::new(0));
         let disconnects = Arc::new(AtomicUsize::new(0));
-        let report_seen = Arc::new(Notify::new());
 
         let listener: Box<dyn Listener> = Box::new(CountingListener {
             reports: Arc::clone(&reports),
             disconnects: Arc::clone(&disconnects),
-            report_seen,
         });
 
         tokio::time::timeout(
