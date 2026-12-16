@@ -17,6 +17,24 @@ use crate::machine::hardware::Hardware;
 use crate::machine::hardware::ModbusRTUDeviceIdentified;
 use crate::machine::hardware::XtremDeviceIdentified;
 
+/// Read-only live handle updated each runtime cycle from `controller.check_all_op()`.
+#[derive(Debug, Clone)]
+pub struct EtherCATOperational(Rc<Cell<bool>>);
+
+impl EtherCATOperational {
+    pub(crate) fn new(operational: bool) -> Self {
+        Self(Rc::new(Cell::new(operational)))
+    }
+
+    pub(crate) fn set(&self, operational: bool) {
+        self.0.set(operational);
+    }
+
+    pub fn get(&self) -> bool {
+        self.0.get()
+    }
+}
+
 // --- ethercat ---
 impl BuildContext<'_> {
     pub fn get_ethercat_interface(&self) -> Result<EtherCATThreadChannel, BuildError> {
@@ -26,7 +44,7 @@ impl BuildContext<'_> {
     }
 
     /// Live indicator updated each runtime cycle from `controller.check_all_op()`.
-    pub fn ethercat_all_op(&self) -> Rc<Cell<bool>> {
+    pub fn ethercat_all_op(&self) -> EtherCATOperational {
         self.ethercat_all_op.clone()
     }
 

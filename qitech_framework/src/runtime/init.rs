@@ -161,7 +161,7 @@ impl<T: RuntimeTransport> Runtime<T> {
         session.send_event(RuntimeInitEvent::BuildingMachines)?;
 
         let export_count = Rc::new(Cell::new(0));
-        let ethercat_all_op = Rc::new(Cell::new(ecat_controller.is_none()));
+        let ethercat_all_op = crate::machine::EtherCATOperational::new(ecat_controller.is_none());
 
         let mut journals = Journals::default();
 
@@ -176,16 +176,16 @@ impl<T: RuntimeTransport> Runtime<T> {
         let build_outcomes = if config_mode {
             Default::default()
         } else {
-            utils::build_machines(utils::BuildMachinesContext {
-                export_count: &export_count,
-                ethercat_all_op: &ethercat_all_op,
-                machine_registry: &machine_registry,
-                hardware_registry: &hardware_registry,
-                ecat_interface: ecat_controller.as_ref().map(|v| v.get_channel()),
-                journals: &mut journals,
-                resources: &mut resources,
-                machine_instances: &mut machine_instances,
-            })
+            utils::build_machines(
+                export_count.clone(),
+                ethercat_all_op.clone(),
+                &machine_registry,
+                &hardware_registry,
+                ecat_controller.as_ref().map(|v| v.get_channel()),
+                &mut journals,
+                &mut resources,
+                &mut machine_instances,
+            )
         };
 
         // --- finalize ethercat ---

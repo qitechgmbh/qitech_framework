@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
-use std::time::Instant;
 
 use qitech_framework_core::ident::DeviceHardwareIdentification;
 use qitech_framework_core::ident::DeviceHardwareIdentificationEthercat;
@@ -321,13 +320,13 @@ pub fn finalize(
     master_config: &MasterConfiguration,
     sub_devices: &mut [EtherCATSubDevice],
 ) -> RuntimeInitializeResult<()> {
-    controller
-        .request_state_change(ethercat_hal::EtherCATState::Op)
-        .map_err(|arg0: ChannelError| {
-            EtherCATInitializeError::FailedToRequestStateChange(arg0.into())
-        })?;
-
-    wait_for_op_state(controller, op_state_wait_timeout(master_config))?;
+    let timeout = op_state_wait_timeout(master_config);
+    if let Err(err) = controller.change_state(ethercat_hal::EtherCATState::Op, timeout) {
+        if is_controller_finished(controller) {
+            return Err(controller_exited_error(controller, "PreOp -> OP").into());
+        }
+        return Err(state_transition_error(controller, "OP", &err).into());
+    }
 
     // update offsets in sub devices
     let op_subdevices = controller
@@ -358,61 +357,91 @@ const MAX_PREOP_ATTEMPTS: u32 = 3;
 const PREOP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(25);
 const OP_STATE_WAIT_MARGIN: Duration = Duration::from_secs(25);
 
+enum PreOpAttempt {
+    Ready,
+    NoSubDevices,
+    Fatal(EtherCATInitializeError),
+    Retryable(EtherCATInitializeError),
+}
+
 fn transition_to_preop(controller: &EtherCATController) -> EtherCATInitializeResult<()> {
-    for attempt in 1..=MAX_PREOP_ATTEMPTS {
-        if is_controller_finished(controller) {
-            return Err(controller_exited_error(controller, "Init -> PreOp"));
-        }
-
-        if let Err(err) =
-            controller.change_state(ethercat_hal::EtherCATState::PreOp, PREOP_ATTEMPT_TIMEOUT)
-        {
-            let last_failure = controller.get_last_transition_failure();
-            tracing::warn!(
-                attempt,
-                max_attempts = MAX_PREOP_ATTEMPTS,
-                %err,
-                ?last_failure,
-                "Init -> PreOp transition failed"
-            );
+    run_preop_attempts(
+        |attempt| {
             if is_controller_finished(controller) {
-                return Err(controller_exited_error(controller, "Init -> PreOp"));
+                return PreOpAttempt::Fatal(controller_exited_error(controller, "Init -> PreOp"));
             }
-        } else if controller.get_state() == ethercat_hal::EtherCATState::PreOp
-            && controller.get_subdevice_count() > 0
-        {
-            return Ok(());
-        } else {
-            tracing::warn!(
-                attempt,
-                max_attempts = MAX_PREOP_ATTEMPTS,
-                state = ?controller.get_state(),
-                subdevice_count = controller.get_subdevice_count(),
-                "Init -> PreOp completed without subdevices"
-            );
-        }
 
-        if attempt < MAX_PREOP_ATTEMPTS {
-            let backoff = preop_retry_backoff(attempt);
+            if let Err(err) =
+                controller.change_state(ethercat_hal::EtherCATState::PreOp, PREOP_ATTEMPT_TIMEOUT)
+            {
+                let last_failure = controller.get_last_transition_failure();
+                tracing::warn!(
+                    attempt,
+                    max_attempts = MAX_PREOP_ATTEMPTS,
+                    %err,
+                    ?last_failure,
+                    "Init -> PreOp transition failed"
+                );
+                if is_controller_finished(controller) {
+                    return PreOpAttempt::Fatal(controller_exited_error(
+                        controller,
+                        "Init -> PreOp",
+                    ));
+                }
+                return PreOpAttempt::Retryable(state_transition_error(controller, "PreOp", &err));
+            }
+
+            let state = controller.get_state();
+            let subdevice_count = controller.get_subdevice_count();
+            if state == ethercat_hal::EtherCATState::PreOp && subdevice_count > 0 {
+                PreOpAttempt::Ready
+            } else if state == ethercat_hal::EtherCATState::PreOp {
+                tracing::warn!(
+                    attempt,
+                    state = ?state,
+                    subdevice_count,
+                    "Init -> PreOp completed without subdevices"
+                );
+                PreOpAttempt::NoSubDevices
+            } else {
+                PreOpAttempt::Retryable(EtherCATInitializeError::StateTransitionFailed {
+                    target: "PreOp",
+                    details: format!(
+                        "unexpected state={state:?}, subdevice_count={subdevice_count}"
+                    ),
+                })
+            }
+        },
+        |attempt, backoff| {
             tracing::info!(
                 attempt,
                 backoff_secs = backoff.as_secs(),
                 "waiting before retrying Init -> PreOp"
             );
             thread::sleep(backoff);
+        },
+    )
+}
+
+fn run_preop_attempts(
+    mut run_once: impl FnMut(u32) -> PreOpAttempt,
+    mut sleep: impl FnMut(u32, Duration),
+) -> EtherCATInitializeResult<()> {
+    let mut last_error = None;
+    for attempt in 1..=MAX_PREOP_ATTEMPTS {
+        match run_once(attempt) {
+            PreOpAttempt::Ready => return Ok(()),
+            PreOpAttempt::NoSubDevices => return Err(EtherCATInitializeError::NoSubDevicesFound),
+            PreOpAttempt::Fatal(err) => return Err(err),
+            PreOpAttempt::Retryable(err) => last_error = Some(err),
+        }
+
+        if attempt < MAX_PREOP_ATTEMPTS {
+            sleep(attempt, Duration::from_secs(u64::from(attempt)));
         }
     }
 
-    Err(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout)
-}
-
-fn preop_retry_backoff(attempt: u32) -> Duration {
-    match attempt {
-        0 | 1 => Duration::from_secs(1),
-        2 => Duration::from_secs(2),
-        3 => Duration::from_secs(4),
-        _ => Duration::from_secs(8),
-    }
+    Err(last_error.unwrap_or(EtherCATInitializeError::NoResponseFromStateMachineOrTimeout))
 }
 
 fn find_subdevice(sub_devices: &[MetaSubdevice], device_address: u16) -> Option<&MetaSubdevice> {
@@ -443,28 +472,6 @@ fn op_state_wait_timeout(master_config: &MasterConfiguration) -> Duration {
     Duration::from_micros(ramp_us).saturating_add(OP_STATE_WAIT_MARGIN)
 }
 
-fn is_wait_timed_out(started: Instant, timeout: Duration) -> bool {
-    started.elapsed() >= timeout
-}
-
-fn wait_for_op_state(
-    controller: &EtherCATController,
-    timeout: Duration,
-) -> EtherCATInitializeResult<()> {
-    let started = Instant::now();
-    while !controller.check_all_op() {
-        if is_controller_finished(controller) {
-            return Err(controller_exited_error(controller, "waiting to reach OP"));
-        }
-        if is_wait_timed_out(started, timeout) {
-            return Err(op_state_timeout_error(controller, timeout));
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-
-    Ok(())
-}
-
 fn controller_exited_error(
     controller: &EtherCATController,
     phase: &str,
@@ -479,15 +486,16 @@ fn controller_exited_error(
     }
 }
 
-fn op_state_timeout_error(
+fn state_transition_error(
     controller: &EtherCATController,
-    timeout: Duration,
+    target: &'static str,
+    err: &ethercat_hal::Error,
 ) -> EtherCATInitializeError {
     let last_failure = controller.get_last_transition_failure();
-    EtherCATInitializeError::OpStateTimeout {
-        timeout,
+    EtherCATInitializeError::StateTransitionFailed {
+        target,
         details: format!(
-            "state={:?}, subdevice_count={}, op_mask={:#010x}, last_failure={last_failure:?}",
+            "error={err}, state={:?}, subdevice_count={}, op_mask={:#010x}, last_failure={last_failure:?}",
             controller.get_state(),
             controller.get_subdevice_count(),
             controller.subdevice_op_mask(),
@@ -586,4 +594,103 @@ fn append_ethercat(
     }
 
     infos
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use qitech_lib::ethercat_hal::MasterConfiguration;
+
+    use super::EtherCATInitializeError;
+    use super::OP_STATE_WAIT_MARGIN;
+    use super::PreOpAttempt;
+    use super::op_state_wait_timeout;
+    use super::run_preop_attempts;
+
+    #[test]
+    fn op_state_wait_timeout_adds_ramp_budget_and_margin() {
+        let cfg = MasterConfiguration {
+            target_cycle_time_us: 1_000,
+            op_ramp_grace_cycles: 5_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            op_state_wait_timeout(&cfg),
+            Duration::from_secs(5) + OP_STATE_WAIT_MARGIN
+        );
+
+        let extreme = MasterConfiguration {
+            target_cycle_time_us: usize::MAX,
+            op_ramp_grace_cycles: u32::MAX,
+            ..Default::default()
+        };
+        assert_eq!(
+            op_state_wait_timeout(&extreme),
+            Duration::from_micros(u64::MAX).saturating_add(OP_STATE_WAIT_MARGIN)
+        );
+    }
+
+    #[test]
+    fn preop_attempts_aborts_immediately_when_no_subdevices_found() {
+        let mut calls = 0u32;
+        let mut sleeps = Vec::new();
+        let err = run_preop_attempts(
+            |_| {
+                calls += 1;
+                PreOpAttempt::NoSubDevices
+            },
+            |_, d| sleeps.push(d),
+        )
+        .expect_err("0 subdevices must abort immediately");
+
+        assert!(matches!(err, EtherCATInitializeError::NoSubDevicesFound));
+        assert_eq!(calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn preop_attempts_preserves_last_error_details_after_exhausted_retries() {
+        let mut calls = 0u32;
+        let mut sleeps = Vec::new();
+        let err = run_preop_attempts(
+            |attempt| {
+                calls += 1;
+                PreOpAttempt::Retryable(EtherCATInitializeError::StateTransitionFailed {
+                    target: "PreOp",
+                    details: format!("attempt={attempt}, al_status=0x001F"),
+                })
+            },
+            |_, d| sleeps.push(d),
+        )
+        .expect_err("exhausted retries must preserve last error");
+
+        assert_eq!(calls, 3);
+        assert_eq!(sleeps, vec![Duration::from_secs(1), Duration::from_secs(2)]);
+        assert!(err.to_string().contains("attempt=3, al_status=0x001F"));
+    }
+
+    #[test]
+    fn preop_attempts_succeeds_on_retry_after_transient_failure() {
+        let mut calls = 0u32;
+        let mut sleeps = Vec::new();
+        let result = run_preop_attempts(
+            |attempt| {
+                calls += 1;
+                if attempt == 1 {
+                    PreOpAttempt::Retryable(EtherCATInitializeError::StateTransitionFailed {
+                        target: "PreOp",
+                        details: "transient timeout".to_string(),
+                    })
+                } else {
+                    PreOpAttempt::Ready
+                }
+            },
+            |_, d| sleeps.push(d),
+        );
+
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+        assert_eq!(sleeps, vec![Duration::from_secs(1)]);
+    }
 }

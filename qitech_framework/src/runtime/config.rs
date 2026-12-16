@@ -55,7 +55,7 @@ impl RuntimeConfiguration {
     }
 
     pub fn ethercat(mut self, config: EtherCATConfig) -> Self {
-        self.ethercat_mode = EtherCATMode::Enabled(config);
+        self.ethercat_mode = EtherCATMode::Enabled(Box::new(config));
         self
     }
 
@@ -149,7 +149,7 @@ impl RuntimeConfiguration {
 pub enum EtherCATMode {
     #[default]
     Disabled,
-    Enabled(EtherCATConfig),
+    Enabled(Box<EtherCATConfig>),
 
     #[allow(unused)]
     Mock,
