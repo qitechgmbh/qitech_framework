@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::any::type_name;
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,6 +23,11 @@ impl BuildContext<'_> {
         self.ethercat_interface
             .clone()
             .ok_or(BuildError::ExpectedEtherCATInterface)
+    }
+
+    /// Live indicator updated each runtime cycle from `controller.check_all_op()`.
+    pub fn ethercat_all_op(&self) -> Rc<Cell<bool>> {
+        self.ethercat_all_op.clone()
     }
 
     pub fn get_ethercat_device<T>(&self, index: usize) -> Result<Rc<RefCell<T>>, BuildError>

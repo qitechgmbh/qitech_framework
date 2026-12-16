@@ -34,6 +34,7 @@ pub struct BuildContext<'a> {
     pub(crate) type_name: &'static str,
 
     pub(crate) ethercat_interface: Option<EtherCATThreadChannel>,
+    pub(crate) ethercat_all_op: Rc<Cell<bool>>,
     pub(crate) hardware: Vec<Hardware>,
 
     pub(crate) journals: &'a mut Journals,
