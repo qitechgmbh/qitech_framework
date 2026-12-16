@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use qitech_framework_core::ident::MachineIdentification;
 use qitech_framework_core::schema::ParseError;
 use qitech_framework_core::session::error::HandshakeError;
@@ -47,11 +45,17 @@ pub enum EtherCATInitializeError {
     #[error("failed to reach OP state")]
     FailedToReachOpState,
 
+    #[error("no EtherCAT subdevices found on bus")]
+    NoSubDevicesFound,
+
     #[error("EtherCAT controller exited unexpectedly: {details}")]
     ControllerExited { details: String },
 
-    #[error("timed out after {timeout:?} waiting to reach OP state: {details}")]
-    OpStateTimeout { timeout: Duration, details: String },
+    #[error("failed to transition EtherCAT to {target}: {details}")]
+    StateTransitionFailed {
+        target: &'static str,
+        details: String,
+    },
 }
 
 impl From<EtherCATInitializeError> for RuntimeInitializeError {

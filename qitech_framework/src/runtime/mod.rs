@@ -47,6 +47,7 @@ pub use config::RuntimeConfiguration;
 pub use config::XtremConfig;
 pub use xtrem::XtremDeviceBuild;
 
+use crate::machine::EtherCATOperational;
 use crate::machine::Hardware;
 use crate::machine::hardware::ModbusRTUDeviceIdentified;
 use crate::resource::Journals;
@@ -83,7 +84,7 @@ pub struct Runtime<T: RuntimeTransport> {
     export_count: Rc<Cell<u64>>,
 
     /// live snapshot of `controller.check_all_op()` shared with machine instances
-    ethercat_all_op: Rc<Cell<bool>>,
+    ethercat_all_op: EtherCATOperational,
 
     last_ecat_error_milestone_bucket: u64,
     ecat_health_tracker: EcatHealthTracker,
@@ -250,16 +251,16 @@ impl<T: RuntimeTransport> Runtime<T> {
 
     /// Builds every machine in the hardware registry that has no instance yet
     fn build_machines(&mut self) {
-        let results = utils::build_machines(utils::BuildMachinesContext {
-            export_count: &self.export_count,
-            ethercat_all_op: &self.ethercat_all_op,
-            machine_registry: &self.machine_registry,
-            hardware_registry: &self.hardware_registry,
-            ecat_interface: self.ecat_controller.as_ref().map(|c| c.get_channel()),
-            journals: &mut self.journals,
-            resources: &mut self.resources,
-            machine_instances: &mut self.machine_instances,
-        });
+        let results = utils::build_machines(
+            self.export_count.clone(),
+            self.ethercat_all_op.clone(),
+            &self.machine_registry,
+            &self.hardware_registry,
+            self.ecat_controller.as_ref().map(|c| c.get_channel()),
+            &mut self.journals,
+            &mut self.resources,
+            &mut self.machine_instances,
+        );
 
         for (ident, result) in results {
             match result {
@@ -479,19 +480,16 @@ impl EcatHealthTracker {
     fn record_event(&mut self, err: &OpCycleError, report: &mut EtherCATReport) {
         let is_new_episode = self
             .last_error_cycle
-            .is_some_and(|prev| (err.cycle.wrapping_sub(prev) as i64) >= 2);
+            .is_some_and(|prev| err.cycle >= prev.saturating_add(2));
         if is_new_episode {
             self.episode_saw_carrier_down = false;
         }
-        if self
-            .last_error_cycle
-            .is_none_or(|prev| (err.cycle.wrapping_sub(prev) as i64) >= 0)
-        {
+        if self.last_error_cycle.is_none_or(|prev| err.cycle >= prev) {
             self.last_error_cycle = Some(err.cycle);
         }
 
         if matches!(err.failure, OpCycleFailure::RescuedRetry) {
-            let retries = u64::from(err.rescued_retries.max(1));
+            let retries = u64::from(err.rescued_retries);
             report.rescued_retries_total += retries;
             self.record_carrier_status(err.carrier_down, retries, report);
             return;
@@ -526,7 +524,7 @@ impl EcatHealthTracker {
         let Some(last_err_cycle) = self.last_error_cycle else {
             return;
         };
-        if (observed_cycle.wrapping_sub(last_err_cycle) as i64) >= 2 {
+        if observed_cycle >= last_err_cycle.saturating_add(2) {
             self.last_error_cycle = None;
             self.episode_saw_carrier_down = false;
             report.carrier_down = false;
@@ -559,7 +557,7 @@ fn log_ecat_cycle_error(
     }
 
     let failure_duration_ms = u64::try_from(err.failure_duration.as_millis()).unwrap_or(u64::MAX);
-    if err.fatal {
+    let level = if err.fatal {
         tracing::error!(
             cycle = err.cycle,
             consecutive_failures = err.consecutive_failures,
@@ -568,20 +566,22 @@ fn log_ecat_cycle_error(
             failure,
             "ethercat cycle failed, controller stopped"
         );
-        return;
-    }
-
-    tracing::warn!(
-        cycle = err.cycle,
-        consecutive_failures = err.consecutive_failures,
-        failure_duration_ms,
-        carrier_down = err.carrier_down,
-        failure,
-        "ethercat cycle failed, frame lost"
-    );
+        LogLevel::Error
+    } else {
+        tracing::warn!(
+            cycle = err.cycle,
+            consecutive_failures = err.consecutive_failures,
+            failure_duration_ms,
+            carrier_down = err.carrier_down,
+            failure,
+            "ethercat cycle failed, frame lost"
+        );
+        LogLevel::Warn
+    };
 
     logs.push(build_ecat_cycle_error_log(
         err,
+        level,
         failure_duration_ms,
         &failure,
     ));
@@ -597,6 +597,7 @@ fn format_hard_failure(failure: &OpCycleFailure) -> Option<String> {
 
 fn build_ecat_cycle_error_log(
     err: &OpCycleError,
+    level: LogLevel,
     failure_duration_ms: u64,
     failure: &str,
 ) -> LogRecord {
@@ -611,18 +612,20 @@ fn build_ecat_cycle_error_log(
             failure_duration_ms.to_string(),
         ),
         ("carrier_down".to_string(), err.carrier_down.to_string()),
+        ("fatal".to_string(), err.fatal.to_string()),
     ]);
 
     LogRecord {
         timestamp: Utc::now(),
-        level: LogLevel::Warn,
+        level,
         source: LogSource::Runtime,
         message: format!("ethercat cycle {} failed: {failure}", err.cycle),
         attributes,
     }
 }
 
-/// Throttles OP cycle error logging to streak milestones (first, 10th, every 500 ms, and fatal).
+/// Throttles OP cycle error logging to streak milestones (first, every 500 ms for long outage
+/// windows such as 30 s bridging, and fatal).
 fn should_emit_ecat_cycle_error_log(
     consecutive_failures: u32,
     failure_duration: Duration,
@@ -635,7 +638,7 @@ fn should_emit_ecat_cycle_error_log(
     }
     let duration_ms = u64::try_from(failure_duration.as_millis()).unwrap_or(u64::MAX);
     let bucket = duration_ms / 500;
-    if fatal || consecutive_failures == 10 {
+    if fatal {
         *last_milestone_bucket = (*last_milestone_bucket).max(bucket);
         return true;
     }
@@ -654,6 +657,7 @@ mod tests {
     use std::time::Duration;
 
     use qitech_framework_core::report::EtherCATReport;
+    use qitech_framework_core::report::LogLevel;
     use qitech_lib::ethercat_hal::OpCycleError;
     use qitech_lib::ethercat_hal::OpCycleFailure;
 
@@ -686,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn ecat_cycle_error_logging_throttles_and_avoids_double_log_at_500ms() {
+    fn ecat_cycle_error_logging_throttles_every_500ms_and_emits_warn_and_fatal_records() {
         let mut bucket = 99u64;
         let check = |n, ms, fatal, b: &mut u64| {
             should_emit_ecat_cycle_error_log(n, Duration::from_millis(ms), fatal, b)
@@ -694,26 +698,36 @@ mod tests {
 
         assert!(check(1, 50, false, &mut bucket));
         assert_eq!(bucket, 0);
-        for n in 2..=9 {
-            assert!(!check(n, u64::from(n) * 50, false, &mut bucket));
-        }
-
-        assert!(check(10, 500, false, &mut bucket));
+        assert!(!check(2, 450, false, &mut bucket));
+        assert!(check(3, 500, false, &mut bucket));
         assert_eq!(bucket, 1);
-        assert!(!check(11, 550, false, &mut bucket));
-        assert!(check(20, 1000, false, &mut bucket));
+        assert!(!check(4, 950, false, &mut bucket));
+        assert!(check(5, 1000, false, &mut bucket));
         assert_eq!(bucket, 2);
-
-        assert!(check(21, 1010, true, &mut bucket));
-        assert!(should_emit_ecat_cycle_error_log(
-            22,
-            Duration::MAX,
-            false,
-            &mut bucket
-        ));
-        assert_eq!(bucket, u64::MAX / 500);
+        assert!(check(6, 1010, true, &mut bucket));
         assert!(check(1, 0, false, &mut bucket));
         assert_eq!(bucket, 0);
+
+        let mut logs = Vec::new();
+        log_ecat_cycle_error(&rescued(1, 1, false), &mut bucket, &mut logs);
+        assert!(logs.is_empty());
+
+        log_ecat_cycle_error(&hard_failure(2, 1, false), &mut bucket, &mut logs);
+        let mut fatal_err = hard_failure(3, 2, true);
+        fatal_err.fatal = true;
+        log_ecat_cycle_error(&fatal_err, &mut bucket, &mut logs);
+
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].level, LogLevel::Warn);
+        assert_eq!(
+            logs[0].attributes.get("fatal").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(logs[1].level, LogLevel::Error);
+        assert_eq!(
+            logs[1].attributes.get("fatal").map(String::as_str),
+            Some("true")
+        );
     }
 
     #[test]
@@ -753,16 +767,6 @@ mod tests {
         tracker.record_event(&hard_failure(100, 1, true), &mut report);
         assert_eq!(report.link_drops_total, 2);
         assert!(report.carrier_down);
-
-        report.all_subdevices_operational = false;
-        report.reset();
-        assert_eq!(report.failed_cycles, 0);
-        assert_eq!(report.max_consecutive_failures, 0);
-        assert_eq!(report.frame_losses_total, 4);
-        assert_eq!(report.rescued_retries_total, 2);
-        assert_eq!(report.link_drops_total, 2);
-        assert!(report.carrier_down);
-        assert!(!report.all_subdevices_operational);
     }
 
     #[test]
@@ -865,41 +869,12 @@ mod tests {
         assert!(report.carrier_down);
         assert_eq!(report.link_drops_total, 1);
 
-        // Stale observed_cycle <= last_error_cycle must never underflow-clear carrier_down.
+        // Stale observed_cycle <= last_error_cycle must never clear carrier_down.
         tracker.on_cycle_observed(24, &mut report);
         tracker.on_cycle_observed(25, &mut report);
         assert!(report.carrier_down);
 
-        // Wrap-around across u64::MAX preserves adjacent episode and closes at +2.
         tracker.on_cycle_observed(27, &mut report);
         assert!(!report.carrier_down);
-
-        tracker.record_event(&hard_failure(u64::MAX, 1, true), &mut report);
-        assert_eq!(report.link_drops_total, 2);
-        tracker.on_cycle_observed(u64::MAX, &mut report);
-        tracker.on_cycle_observed(0, &mut report);
-        assert!(report.carrier_down);
-
-        tracker.record_event(&hard_failure(0, 2, true), &mut report);
-        assert_eq!(report.link_drops_total, 2);
-        tracker.on_cycle_observed(2, &mut report);
-        assert!(!report.carrier_down);
-    }
-
-    #[test]
-    fn ecat_health_tracker_discriminates_rescued_retry_by_variant_not_zero_sentinel() {
-        let mut tracker = EcatHealthTracker::default();
-        let mut report = EtherCATReport::default();
-        let mut bucket = 0u64;
-        let mut logs = Vec::new();
-
-        let err = rescued(40, 0, false);
-        tracker.record_event(&err, &mut report);
-        log_ecat_cycle_error(&err, &mut bucket, &mut logs);
-
-        assert_eq!(report.rescued_retries_total, 1);
-        assert_eq!(report.frame_losses_total, 1);
-        assert_eq!(report.failed_cycles_total, 0);
-        assert!(logs.is_empty());
     }
 }

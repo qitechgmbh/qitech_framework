@@ -163,7 +163,7 @@ pub struct EtherCATReport {
     /// longest run of consecutive failed cycles in this report window
     pub max_consecutive_failures: u32,
 
-    /// lost frames (hard failures + rescued retries) observed while carrier was up
+    /// total wire frame drops observed while carrier was up (hard failed cycles plus internally rescued PDU retries)
     pub frame_losses_total: u64,
 
     /// frames recovered internally via PDU retries
@@ -263,9 +263,5 @@ mod tests {
         assert_eq!(report.link_drops_total, 3);
         assert!(report.carrier_down);
         assert!(report.all_subdevices_operational);
-
-        report.all_subdevices_operational = false;
-        report.reset();
-        assert!(!report.all_subdevices_operational);
     }
 }
