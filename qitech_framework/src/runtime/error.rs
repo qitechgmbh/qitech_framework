@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use qitech_framework_core::ident::MachineIdentification;
 use qitech_framework_core::schema::ParseError;
 use qitech_framework_core::session::error::HandshakeError;
@@ -24,17 +26,32 @@ pub enum RuntimeInitializeError {
     #[error("assertion failed: {0}")]
     AssertionFailed(&'static str),
 
-    #[error("EtherCAT initialization failed")]
+    #[error("EtherCAT initialization failed: {0}")]
     EtherCATError(EtherCATInitializeError),
 }
 
-#[derive(Debug)]
+#[derive(Error, Debug)]
 pub enum EtherCATInitializeError {
+    #[error("failed to set Beckhoff EEPROM lock active: {0}")]
     FailedToSetBeckhoffEepromLockActive(anyhow::Error),
+
+    #[error("no response from EtherCAT state machine or timeout")]
     NoResponseFromStateMachineOrTimeout,
+
+    #[error("failed to request EtherCAT state change: {0}")]
     FailedToRequestStateChange(anyhow::Error),
+
+    #[error("failed to get EtherCAT subdevices: {0}")]
     FailedToGetSubDevices(anyhow::Error),
+
+    #[error("failed to reach OP state")]
     FailedToReachOpState,
+
+    #[error("EtherCAT controller exited unexpectedly: {details}")]
+    ControllerExited { details: String },
+
+    #[error("timed out after {timeout:?} waiting to reach OP state: {details}")]
+    OpStateTimeout { timeout: Duration, details: String },
 }
 
 impl From<EtherCATInitializeError> for RuntimeInitializeError {
