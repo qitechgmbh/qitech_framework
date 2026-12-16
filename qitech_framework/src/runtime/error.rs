@@ -24,17 +24,32 @@ pub enum RuntimeInitializeError {
     #[error("assertion failed: {0}")]
     AssertionFailed(&'static str),
 
-    #[error("EtherCAT initialization failed")]
+    #[error("EtherCAT initialization failed: {0}")]
     EtherCATError(EtherCATInitializeError),
 }
 
-#[derive(Debug)]
+#[derive(Error, Debug)]
 pub enum EtherCATInitializeError {
+    #[error("failed to set Beckhoff EEPROM lock active: {0}")]
     FailedToSetBeckhoffEepromLockActive(anyhow::Error),
+
+    #[error("no response from EtherCAT state machine or timeout")]
     NoResponseFromStateMachineOrTimeout,
-    FailedToRequestStateChange(anyhow::Error),
+
+    #[error("failed to get EtherCAT subdevices: {0}")]
     FailedToGetSubDevices(anyhow::Error),
-    FailedToReachOpState,
+
+    #[error("no EtherCAT subdevices found on bus")]
+    NoSubDevicesFound,
+
+    #[error("EtherCAT controller exited unexpectedly: {details}")]
+    ControllerExited { details: String },
+
+    #[error("failed to transition EtherCAT to {target}: {details}")]
+    StateTransitionFailed {
+        target: &'static str,
+        details: String,
+    },
 }
 
 impl From<EtherCATInitializeError> for RuntimeInitializeError {

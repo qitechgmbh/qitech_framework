@@ -8,6 +8,7 @@ use qitech_lib::ethercat_hal::ChannelError;
 use qitech_lib::ethercat_hal::EtherCATThreadChannel;
 
 use crate::machine::BuildContext;
+use crate::machine::EtherCATOperational;
 use crate::machine::hardware::MachineDeviceInfo;
 use crate::resource::Journals;
 use crate::resource::ResourceRegistry;
@@ -75,8 +76,10 @@ pub fn write_machine_device_info(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_machines(
     export_count: Rc<Cell<u64>>,
+    ethercat_all_op: EtherCATOperational,
     machine_registry: &MachineRegistry,
     hardware_registry: &HardwareRegistry,
     ecat_interface: Option<EtherCATThreadChannel>,
@@ -106,6 +109,7 @@ pub fn build_machines(
             type_id: entry.type_id,
             type_name: entry.type_name,
             ethercat_interface: ecat_interface.clone(),
+            ethercat_all_op: ethercat_all_op.clone(),
             hardware: hardware.clone(),
             journals,
             config: resources.config_properties.register(),

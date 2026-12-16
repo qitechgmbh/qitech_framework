@@ -21,6 +21,7 @@ pub use modbus::*;
 
 pub mod laser_device;
 pub use build::BuildContext;
+pub use build::EtherCATOperational;
 pub use laser_device::*;
 pub(crate) mod hardware;
 pub(crate) use hardware::Hardware;

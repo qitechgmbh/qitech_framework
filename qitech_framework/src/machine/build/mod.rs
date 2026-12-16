@@ -19,6 +19,7 @@ mod command;
 mod config;
 mod event;
 mod hardware;
+pub use hardware::EtherCATOperational;
 mod measurements;
 mod state_property;
 
@@ -34,6 +35,7 @@ pub struct BuildContext<'a> {
     pub(crate) type_name: &'static str,
 
     pub(crate) ethercat_interface: Option<EtherCATThreadChannel>,
+    pub(crate) ethercat_all_op: EtherCATOperational,
     pub(crate) hardware: Vec<Hardware>,
 
     pub(crate) journals: &'a mut Journals,

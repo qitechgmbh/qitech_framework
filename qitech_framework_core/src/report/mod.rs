@@ -151,8 +151,8 @@ impl TimingsReport {
 }
 
 // --- ethercat ---
-/// Counts the cycles the EtherCAT controller failed to exchange a frame in OP
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Tracks EtherCAT frame losses, rescued retries, link-drop episodes, and bus OP health.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtherCATReport {
     /// cycles in this report window whose frame was lost (tx_rx failed)
     pub failed_cycles: u32,
@@ -162,6 +162,21 @@ pub struct EtherCATReport {
 
     /// longest run of consecutive failed cycles in this report window
     pub max_consecutive_failures: u32,
+
+    /// total wire frame drops observed while carrier was up (hard failed cycles plus internally rescued PDU retries)
+    pub frame_losses_total: u64,
+
+    /// frames recovered internally via PDU retries
+    pub rescued_retries_total: u64,
+
+    /// distinct link-drop episodes where at least one cycle observed `carrier_down == true`
+    pub link_drops_total: u64,
+
+    /// true while the active disturbance episode reports link-down on the NIC
+    pub carrier_down: bool,
+
+    /// true when all discovered EtherCAT subdevices are currently in OP
+    pub all_subdevices_operational: bool,
 }
 
 impl EtherCATReport {
@@ -218,5 +233,35 @@ impl fmt::Display for ResourceKind {
             ResourceKind::Command => write!(f, "Command"),
             ResourceKind::Event => write!(f, "Event"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EtherCATReport;
+
+    #[test]
+    fn ethercat_report_reset_preserves_cumulative_counters_carrier_and_op_state() {
+        let mut report = EtherCATReport {
+            failed_cycles: 5,
+            failed_cycles_total: 42,
+            max_consecutive_failures: 4,
+            frame_losses_total: 17,
+            rescued_retries_total: 9,
+            link_drops_total: 3,
+            carrier_down: true,
+            all_subdevices_operational: true,
+        };
+
+        report.reset();
+
+        assert_eq!(report.failed_cycles, 0);
+        assert_eq!(report.max_consecutive_failures, 0);
+        assert_eq!(report.failed_cycles_total, 42);
+        assert_eq!(report.frame_losses_total, 17);
+        assert_eq!(report.rescued_retries_total, 9);
+        assert_eq!(report.link_drops_total, 3);
+        assert!(report.carrier_down);
+        assert!(report.all_subdevices_operational);
     }
 }
