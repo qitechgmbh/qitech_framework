@@ -321,12 +321,9 @@ pub fn finalize(
     sub_devices: &mut [EtherCATSubDevice],
 ) -> RuntimeInitializeResult<()> {
     let timeout = op_state_wait_timeout(master_config);
-    if let Err(err) = controller.change_state(ethercat_hal::EtherCATState::Op, timeout) {
-        if is_controller_finished(controller) {
-            return Err(controller_exited_error(controller, "PreOp -> OP").into());
-        }
-        return Err(state_transition_error(controller, "OP", &err).into());
-    }
+    controller
+        .change_state(ethercat_hal::EtherCATState::Op, timeout)
+        .map_err(|err| state_transition_error(controller, "OP", &err))?;
 
     // update offsets in sub devices
     let op_subdevices = controller
@@ -354,12 +351,12 @@ pub fn finalize(
 }
 
 const MAX_PREOP_ATTEMPTS: u32 = 3;
+// Exceeds ethercrab's internal 20 s state-transition timeout so real AL status errors surface first.
 const PREOP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(25);
 const OP_STATE_WAIT_MARGIN: Duration = Duration::from_secs(25);
 
 enum PreOpAttempt {
     Ready,
-    NoSubDevices,
     Fatal(EtherCATInitializeError),
     Retryable(EtherCATInitializeError),
 }
@@ -382,34 +379,23 @@ fn transition_to_preop(controller: &EtherCATController) -> EtherCATInitializeRes
                     ?last_failure,
                     "Init -> PreOp transition failed"
                 );
+                let transition_err = state_transition_error(controller, "PreOp", &err);
                 if is_controller_finished(controller) {
-                    return PreOpAttempt::Fatal(controller_exited_error(
-                        controller,
-                        "Init -> PreOp",
-                    ));
+                    return PreOpAttempt::Fatal(transition_err);
                 }
-                return PreOpAttempt::Retryable(state_transition_error(controller, "PreOp", &err));
+                return PreOpAttempt::Retryable(transition_err);
             }
 
-            let state = controller.get_state();
             let subdevice_count = controller.get_subdevice_count();
-            if state == ethercat_hal::EtherCATState::PreOp && subdevice_count > 0 {
+            if subdevice_count > 0 {
                 PreOpAttempt::Ready
-            } else if state == ethercat_hal::EtherCATState::PreOp {
+            } else {
                 tracing::warn!(
                     attempt,
-                    state = ?state,
                     subdevice_count,
                     "Init -> PreOp completed without subdevices"
                 );
-                PreOpAttempt::NoSubDevices
-            } else {
-                PreOpAttempt::Retryable(EtherCATInitializeError::StateTransitionFailed {
-                    target: "PreOp",
-                    details: format!(
-                        "unexpected state={state:?}, subdevice_count={subdevice_count}"
-                    ),
-                })
+                PreOpAttempt::Fatal(EtherCATInitializeError::NoSubDevicesFound)
             }
         },
         |attempt, backoff| {
@@ -431,7 +417,6 @@ fn run_preop_attempts(
     for attempt in 1..=MAX_PREOP_ATTEMPTS {
         match run_once(attempt) {
             PreOpAttempt::Ready => return Ok(()),
-            PreOpAttempt::NoSubDevices => return Err(EtherCATInitializeError::NoSubDevicesFound),
             PreOpAttempt::Fatal(err) => return Err(err),
             PreOpAttempt::Retryable(err) => last_error = Some(err),
         }
@@ -632,17 +617,17 @@ mod tests {
     }
 
     #[test]
-    fn preop_attempts_aborts_immediately_when_no_subdevices_found() {
+    fn preop_attempts_aborts_immediately_on_fatal_error() {
         let mut calls = 0u32;
         let mut sleeps = Vec::new();
         let err = run_preop_attempts(
             |_| {
                 calls += 1;
-                PreOpAttempt::NoSubDevices
+                PreOpAttempt::Fatal(EtherCATInitializeError::NoSubDevicesFound)
             },
             |_, d| sleeps.push(d),
         )
-        .expect_err("0 subdevices must abort immediately");
+        .expect_err("fatal error must abort immediately");
 
         assert!(matches!(err, EtherCATInitializeError::NoSubDevicesFound));
         assert_eq!(calls, 1);

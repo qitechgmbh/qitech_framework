@@ -484,9 +484,7 @@ impl EcatHealthTracker {
         if is_new_episode {
             self.episode_saw_carrier_down = false;
         }
-        if self.last_error_cycle.is_none_or(|prev| err.cycle >= prev) {
-            self.last_error_cycle = Some(err.cycle);
-        }
+        self.last_error_cycle = Some(err.cycle);
 
         if matches!(err.failure, OpCycleFailure::RescuedRetry) {
             let retries = u64::from(err.rescued_retries);

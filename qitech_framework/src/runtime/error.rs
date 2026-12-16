@@ -36,14 +36,8 @@ pub enum EtherCATInitializeError {
     #[error("no response from EtherCAT state machine or timeout")]
     NoResponseFromStateMachineOrTimeout,
 
-    #[error("failed to request EtherCAT state change: {0}")]
-    FailedToRequestStateChange(anyhow::Error),
-
     #[error("failed to get EtherCAT subdevices: {0}")]
     FailedToGetSubDevices(anyhow::Error),
-
-    #[error("failed to reach OP state")]
-    FailedToReachOpState,
 
     #[error("no EtherCAT subdevices found on bus")]
     NoSubDevicesFound,
