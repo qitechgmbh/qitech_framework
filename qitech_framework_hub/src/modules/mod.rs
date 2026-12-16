@@ -23,10 +23,8 @@ impl ActorContext {
         request: RuntimeRequestKind,
     ) -> Result<Result<(), RuntimeRequestError>, oneshot::error::RecvError> {
         let (tx, rx) = oneshot::channel();
-        if self.request_tx.send((request, tx)).await.is_err() {
-            return rx.await;
-        }
-
+        // If transaction_manager already exited, `tx` drops and `rx.await` returns `Err`.
+        _ = self.request_tx.send((request, tx)).await;
         rx.await
     }
 }
