@@ -52,14 +52,55 @@ pub async fn run<T: ControllerTransport + 'static>(
 
     // --- wait for tasks to finish ---
     while let Some(result) = tasks.join_next().await {
-        match result {
-            Ok(()) => {}
-            Err(error) => {
-                // Task panicked or was cancelled.
-                eprintln!("task failed: {error}");
-            }
+        let Err(error) = result else {
+            continue;
+        };
+        if error.is_panic() {
+            tracing::error!(%error, "hub task panicked");
+        } else {
+            tracing::debug!(%error, "hub task cancelled");
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
+    use qitech_framework_core::ident::MachineIdentification;
+    use qitech_framework_core::ident::MachineInstanceIdentification;
+    use qitech_framework_core::request::RuntimeRequestKind;
+    use tokio::sync::mpsc;
+
+    use crate::ActorContext;
+    use crate::MachineRegistry;
+    use crate::SchemaRegistry;
+
+    #[tokio::test]
+    async fn actor_send_request_returns_recv_error_when_transaction_manager_dropped() {
+        let (request_tx, request_rx) = mpsc::channel(1);
+        drop(request_rx);
+        let ctx = ActorContext {
+            schemas: Arc::new(ArcSwap::from_pointee(SchemaRegistry::default())),
+            machines: Arc::new(ArcSwap::from_pointee(MachineRegistry::default())),
+            request_tx,
+        };
+        let target = MachineInstanceIdentification {
+            machine: MachineIdentification {
+                vendor_id: 1,
+                machine_id: 2,
+            },
+            serial: 3,
+        };
+        let res = ctx
+            .send_request(RuntimeRequestKind::ExecuteCommand {
+                target,
+                path: "mode.standby".to_string(),
+            })
+            .await;
+        assert!(res.is_err());
+    }
 }
