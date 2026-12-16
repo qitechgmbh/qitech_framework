@@ -39,3 +39,6 @@ crossbeam.workspace = true
 [build-dependencies]
 toml.workspace = true
 serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

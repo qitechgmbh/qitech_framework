@@ -23,10 +23,9 @@ impl ActorContext {
         request: RuntimeRequestKind,
     ) -> Result<Result<(), RuntimeRequestError>, oneshot::error::RecvError> {
         let (tx, rx) = oneshot::channel();
-        self.request_tx
-            .send((request, tx))
-            .await
-            .expect("transaction manager dropped request_tx");
+        if self.request_tx.send((request, tx)).await.is_err() {
+            return rx.await;
+        }
 
         rx.await
     }
