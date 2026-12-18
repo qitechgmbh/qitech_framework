@@ -590,6 +590,13 @@ fn format_hard_failure(failure: &OpCycleFailure) -> Option<String> {
         OpCycleFailure::RescuedRetry => None,
         OpCycleFailure::TxRx(error) => Some(error.to_string()),
         OpCycleFailure::TxRxThreadExited(reason) => Some(format!("tx/rx thread exited: {reason}")),
+        OpCycleFailure::SubdeviceLockedOut {
+            device_address,
+            reason,
+        } => Some(match device_address {
+            Some(addr) => format!("subdevice 0x{addr:04x} locked out: {reason}"),
+            None => format!("subdevice locked out: {reason}"),
+        }),
     }
 }
 
