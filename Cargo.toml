@@ -61,4 +61,4 @@ tracing-subscriber = "0.3"
 unic-langid = "0.9.6"
 uuid = "1.24.0"
 yaml_serde = "0.10.4"
-qitech_lib = { git = "https://github.com/qitechgmbh/qitech_lib.git", rev="5e7841e4d3308c0f03168c27c981c177d8cc24b0" }
+qitech_lib = { git = "https://github.com/qitechgmbh/qitech_lib.git", rev="219c610002162c150f04ecff14b66374e49fde85" }
